@@ -6,12 +6,25 @@ import type { KnownFaceInfo } from "@/services/vision";
 /** The fields of a recognition result these helpers read (FaceMatch satisfies it). */
 export interface RecognisedFace {
   known: boolean;
-  id?: number;
+  /** The saved person's id (a uuid). */
+  id?: string;
   context?: { name: string; relation: string; daysSinceLastSeen: number; isLongAbsence: boolean };
+  /** Where the face is in the camera frame (pixels). */
+  box?: { x: number; width: number };
 }
 
-/** Every recognised person, for the vision AI's prompt ("Asha, your friend, is on the left"). */
-export function toKnownFaces(matches: RecognisedFace[]): KnownFaceInfo[] {
+/** Which third of the frame a face is in, as the photo shows it. */
+export function facePosition(box: { x: number; width: number }, frameWidth: number): KnownFaceInfo["position"] {
+  const centre = (box.x + box.width / 2) / frameWidth;
+  return centre < 1 / 3 ? "left" : centre > 2 / 3 ? "right" : "middle";
+}
+
+/**
+ * Every recognised person, for the vision AI's prompt. With the frame's width each one also
+ * carries where they are, so with several people in the photo the model can tell which one the
+ * name belongs to instead of guessing.
+ */
+export function toKnownFaces(matches: RecognisedFace[], frameWidth?: number): KnownFaceInfo[] {
   return matches.flatMap((match) =>
     match.known && match.context
       ? [{
@@ -19,6 +32,7 @@ export function toKnownFaces(matches: RecognisedFace[]): KnownFaceInfo[] {
           relation: match.context.relation,
           daysSinceLastSeen: match.context.daysSinceLastSeen,
           isLongAbsence: match.context.isLongAbsence,
+          ...(match.box && frameWidth ? { position: facePosition(match.box, frameWidth) } : {}),
         }]
       : [],
   );
@@ -50,10 +64,10 @@ export const MAX_REMINDERS_PER_CYCLE = 2;
  * `max` (most prominent first) are looked up; anyone beyond that waits for the next cycle.
  */
 export function pickReminderPeople(
-  seenIds: number[],
-  announced: ReadonlyMap<number, number>,
+  seenIds: string[],
+  announced: ReadonlyMap<string, number>,
   max = MAX_REMINDERS_PER_CYCLE,
-): { lookup: number[]; refresh: number[] } {
+): { lookup: string[]; refresh: string[] } {
   const unique = [...new Set(seenIds)];
   return {
     refresh: unique.filter((id) => announced.has(id)),

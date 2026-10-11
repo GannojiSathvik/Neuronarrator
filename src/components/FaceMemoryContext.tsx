@@ -3,7 +3,7 @@ import { BookOpen, ArrowRight } from "lucide-react";
 import { useMemoryLibrary } from "@/hooks/useMemoryLibrary";
 import { memoryExcerpt } from "@/lib/memory";
 
-export function FaceMemoryContext({ personId, limit = 2 }: { personId: number; limit?: number }) {
+export function FaceMemoryContext({ personId, limit = 2 }: { personId: string; limit?: number }) {
   const { memories, loading, error } = useMemoryLibrary();
   const recent = memories
     .filter((memory) => memory.personId === personId)

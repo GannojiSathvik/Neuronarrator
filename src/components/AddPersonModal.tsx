@@ -139,7 +139,7 @@ export const AddPersonModal = ({
             {existingPerson ? `Connect a face to ${initialName}` : 'Who is this?'}
           </DialogTitle>
           <DialogDescription className="text-muted-foreground">
-            Confirm who is in front of the camera. The face descriptor is saved in this browser.
+            Confirm who is in front of the camera. The face is saved to your account as 128 numbers, not as a photo.
           </DialogDescription>
         </DialogHeader>
 

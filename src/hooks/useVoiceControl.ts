@@ -90,6 +90,9 @@ function speakFeedback(text: string) {
     applyFemaleVoice(utterance);
     window.speechSynthesis.speak(utterance);
   }
+}
+
+function vibrateFeedback() {
   // Also vibrate on mode switch for tactile confirmation
   if ("vibrate" in navigator) {
     try { navigator.vibrate([100, 50, 100]); } catch { /* vibration unsupported */ }
@@ -200,14 +203,24 @@ function modeEcho(mode: CommandMode, item: string): string {
 /** After this many server failures in a row, push-to-talk stops trying the server this session. */
 export const MAX_SERVER_FAILURES = 2;
 
+/** What a spoken echo is for: a command that was understood, or words that weren't one. */
+export type FeedbackKind = "command" | "unrecognized";
+
 interface UseVoiceControlOptions {
   /** Speech that isn't a mode command is a question for the vision AI about the current view */
   onQuestion?: (question: string) => void;
+  /**
+   * Speaks the echo. The app passes its one voice channel here, so the echo and the narration
+   * can't sound at the same time. Without it the echo uses the browser's voice directly.
+   */
+  speak?: (text: string, kind: FeedbackKind) => void;
 }
 
-export function useVoiceControl({ onQuestion }: UseVoiceControlOptions = {}): UseVoiceControlReturn {
+export function useVoiceControl({ onQuestion, speak }: UseVoiceControlOptions = {}): UseVoiceControlReturn {
   const onQuestionRef = useRef(onQuestion);
   onQuestionRef.current = onQuestion;
+  const speakRef = useRef(speak);
+  speakRef.current = speak;
   const [isListening, setIsListening] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [transcript, setTranscript] = useState("");
@@ -230,10 +243,15 @@ export function useVoiceControl({ onQuestion }: UseVoiceControlOptions = {}): Us
   const applyCommand = useCallback((text: string, parsed: ParsedCommand | null) => {
     if (!text) return;
     setTranscript(text);
+    const echo = (line: string, kind: FeedbackKind) => {
+      if (speakRef.current) speakRef.current(line, kind);
+      else speakFeedback(line);
+      vibrateFeedback();
+    };
     if (parsed) {
       console.log("[VoiceControl] Command parsed:", parsed);
       // Echo what was understood first, so a misheard command is obvious
-      speakFeedback(modeEcho(parsed.mode, parsed.targetItem));
+      echo(modeEcho(parsed.mode, parsed.targetItem), "command");
       setCommandMode(parsed.mode);
       setTargetItem(parsed.targetItem);
     } else {
@@ -247,7 +265,7 @@ export function useVoiceControl({ onQuestion }: UseVoiceControlOptions = {}): Us
       console.log("[VoiceControl] No command recognized in:", text);
       // Say what was heard, so the user can tell a mishearing ("I heard: fine my kiss") from a
       // phrase that simply isn't a command.
-      speakFeedback(`I heard: ${heardForEcho(text)}. Try saying: find my keys, read this, count notes, or describe.`);
+      echo(`I heard: ${heardForEcho(text)}. Try saying: find my keys, read this, count notes, or describe.`, "unrecognized");
     }
   }, []);
 

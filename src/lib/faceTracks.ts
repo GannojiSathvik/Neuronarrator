@@ -57,6 +57,19 @@ export function pickProminent<T extends { box: Rect; score?: number }>(faces: T[
 }
 
 /**
+ * `primary` plus every face in `extra` that doesn't overlap one already kept. Used when a second
+ * detector is run because the first one saw fewer faces than the tracker does: its finds are
+ * added, but a face both detectors saw is not counted twice.
+ */
+export function addMissedFaces<T>(primary: T[], extra: T[], boxOf: (face: T) => Rect, maxIoU = 0.3): T[] {
+  const kept = [...primary];
+  for (const face of extra) {
+    if (kept.every((other) => boxIoU(boxOf(other), boxOf(face)) < maxIoU)) kept.push(face);
+  }
+  return kept;
+}
+
+/**
  * Greedy one-to-one pairing of old boxes with new boxes. Every candidate pair is scored
  * (overlap first, then closeness), the best pair is locked in, both sides leave the pool,
  * and so on. Greedy is enough for at most 4 faces and never gives one id to two boxes.

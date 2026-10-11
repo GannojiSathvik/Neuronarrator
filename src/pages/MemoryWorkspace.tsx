@@ -34,12 +34,14 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useMemoryLibrary } from "@/hooks/useMemoryLibrary";
+import { SignOutButton } from "@/components/SignOutButton";
 import { MemoryEditor, PersonEditor } from "@/components/MemoryEditors";
 import {
   memoryExcerpt,
   searchMemories,
   type ConversationMemory,
 } from "@/lib/memory";
+import { libraryStore } from "@/lib/libraryStore";
 import { memoryRepository } from "@/lib/memoryRepository";
 import "@/memory.css";
 
@@ -64,7 +66,7 @@ const sourceLabel = (source: ConversationMemory["source"]) =>
       : "Written note";
 
 export default function MemoryWorkspace() {
-  const { people, memories, loading, error: storageError } = useMemoryLibrary();
+  const { people, memories, loading, error: storageError, warning: storageWarning } = useMemoryLibrary();
   const [params, setParams] = useSearchParams();
   const [personQuery, setPersonQuery] = useState("");
   const [query, setQuery] = useState("");
@@ -75,7 +77,7 @@ export default function MemoryWorkspace() {
   const [infoOpen, setInfoOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{
     kind: "person" | "memory";
-    id: number;
+    id: string;
     name: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,15 +86,15 @@ export default function MemoryWorkspace() {
   const [reading, setReading] = useState(false);
   const noteSearchRef = useRef<HTMLInputElement>(null);
   const selected =
-    people.find((person) => person.id === Number(params.get("person"))) ??
+    people.find((person) => person.id === params.get("person")) ??
     people[0];
   const selectedId = selected?.id;
   const timeline = useMemo(
-    () => searchMemories(memories, selectedId ?? -1, ""),
+    () => searchMemories(memories, selectedId, ""),
     [memories, selectedId],
   );
   const hits = useMemo(
-    () => searchMemories(memories, selectedId ?? -1, query),
+    () => searchMemories(memories, selectedId, query),
     [memories, selectedId, query],
   );
   const reminder = query.trim() ? hits[0]?.memory : timeline[0]?.memory;
@@ -111,8 +113,8 @@ export default function MemoryWorkspace() {
   }, [selectedId]);
   useEffect(() => () => window.speechSynthesis?.cancel(), []);
 
-  const select = (id: number) =>
-    setParams({ person: String(id) }, { replace: true });
+  const select = (id: string) =>
+    setParams({ person: id }, { replace: true });
   const runAction = async (action: () => Promise<void>) => {
     if (busy) return;
     setBusy(true);
@@ -246,8 +248,8 @@ export default function MemoryWorkspace() {
         <div className="sidebar-bottom">
           <ShieldCheck size={20} />
           <div>
-            <strong>Your notes, on your device</strong>
-            <span>No account needed.</span>
+            <strong>Your notes, in your account</strong>
+            <span>Only you can read them.</span>
           </div>
         </div>
       </aside>
@@ -263,8 +265,9 @@ export default function MemoryWorkspace() {
           <div className="topbar-right">
             <span className="local-pill">
               <span />
-              Local storage
+              Saved to your account
             </span>
+            <SignOutButton />
             <span className="workspace-avatar" aria-label="Personal workspace">
               <Flower2 size={19} />
             </span>
@@ -314,6 +317,14 @@ export default function MemoryWorkspace() {
           {(storageError || actionError) && (
             <div className="memory-alert error" role="alert">
               {storageError || actionError}
+              {storageError && (
+                <button
+                  className="memory-button secondary"
+                  onClick={() => void libraryStore.refreshQuietly()}
+                >
+                  Try again
+                </button>
+              )}
               <button
                 aria-label="Dismiss error"
                 onClick={() => setActionError("")}
@@ -321,6 +332,11 @@ export default function MemoryWorkspace() {
               >
                 <X size={16} />
               </button>
+            </div>
+          )}
+          {storageWarning && !storageError && (
+            <div className="memory-alert" role="status">
+              {storageWarning}
             </div>
           )}
           {notice && (
@@ -357,7 +373,7 @@ export default function MemoryWorkspace() {
               </span>
               <div className="stat-text">
                 <strong>Made to stay with you</strong>
-                <span>Notes saved in this browser</span>
+                <span>Notes saved to your account</span>
               </div>
             </div>
           </div>
@@ -412,6 +428,13 @@ export default function MemoryWorkspace() {
                           <span>
                             {person.relation} <i>·</i> {count}{" "}
                             {count === 1 ? "memory" : "memories"}
+                            {!person.isSample && (
+                              <>
+                                {" "}
+                                <i>·</i>{" "}
+                                {person.descriptor ? "Face saved" : "No face yet"}
+                              </>
+                            )}
                           </span>
                         </span>
                         <ChevronRight size={15} />
@@ -460,6 +483,12 @@ export default function MemoryWorkspace() {
                           <span>·</span>
                           {timeline.length} saved{" "}
                           {timeline.length === 1 ? "memory" : "memories"}
+                          {!selected.isSample && (
+                            <>
+                              <span>·</span>
+                              {selected.descriptor ? "Face saved" : "No face yet"}
+                            </>
+                          )}
                         </p>
                       </div>
                       <button
@@ -758,6 +787,10 @@ export default function MemoryWorkspace() {
                   Export people & notes
                   <ArrowRight size={14} />
                 </button>
+                <Link className="export-button" to="/database">
+                  View database
+                  <ArrowRight size={14} />
+                </Link>
                 {hasSamples && (
                   <button
                     className="remove-samples"
@@ -829,13 +862,17 @@ export default function MemoryWorkspace() {
             </p>
             <p>
               <strong>Know where data goes.</strong> People, face descriptors,
-              and notes are stored in this browser. Camera frames are sent to
+              and notes are stored in your account, in a Postgres database
+              hosted by Supabase. A face is stored as 128 numbers, never as a
+              photo, and only your account can read your rows. Camera frames
+              are sent to
               the configured vision service. Dictation and read-aloud may use
               your browser’s speech provider.
             </p>
             <p>
-              Clearing site data removes this library. Export notes for a
-              portable copy; exports exclude face descriptors. This is an
+              Signing out does not delete anything; sign in again to see your
+              library. Export notes for a portable copy; exports exclude face
+              descriptors. This is an
               assistive prototype, not a medical device or a safety system.
             </p>
           </div>
@@ -854,8 +891,8 @@ export default function MemoryWorkspace() {
             <DialogDescription>
               {deleteTarget?.name}
               {deleteTarget?.kind === "person"
-                ? " and all their saved notes and face data will be removed from this browser."
-                : " will be removed from this browser."}{" "}
+                ? " and all their saved notes and face data will be deleted from your account."
+                : " will be deleted from your account."}{" "}
               This cannot be undone.
             </DialogDescription>
           </DialogHeader>

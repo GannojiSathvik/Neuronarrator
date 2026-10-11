@@ -65,7 +65,7 @@ describe("WorkingMemory", () => {
 
   it("keeps the same person as one appearance, and a new one after a gap", () => {
     const memory = new WorkingMemory();
-    const ronit = { known: true, id: 7, name: "Ronit", relation: "Friend" };
+    const ronit = { known: true, id: "7", name: "Ronit", relation: "Friend" };
     recordFace(memory, ronit, s(0));
     recordFace(memory, ronit, s(30));
     expect(memory.recentWithin(WORKING_MEMORY_WINDOW_MS, s(30))).toHaveLength(1);
@@ -75,14 +75,14 @@ describe("WorkingMemory", () => {
 
   it("keeps an unknown face apart from known people", () => {
     const memory = new WorkingMemory();
-    recordFace(memory, { known: true, id: 7, name: "Ronit" }, s(0));
+    recordFace(memory, { known: true, id: "7", name: "Ronit" }, s(0));
     recordFace(memory, { known: false }, s(1));
     recordFace(memory, { known: false }, s(2));
     expect(memory.recentWithin(60_000, s(2)).map((e) => e.text)).toEqual([
       "an unknown person appeared",
       "Ronit appeared",
     ]);
-    expect(memory.recentPeople(s(2))).toEqual([7]);
+    expect(memory.recentPeople(s(2))).toEqual(["7"]);
   });
 
   it("caps the number of entries, dropping the oldest", () => {
@@ -111,7 +111,7 @@ describe("summarize", () => {
     const memory = new WorkingMemory();
     recordQuestion(memory, "what am I holding", "a red mug", s(0));
     memory.record("scene", "a desk with a laptop", s(35));
-    recordFace(memory, { known: true, id: 1, name: "Ronit", relation: "Friend" }, s(52));
+    recordFace(memory, { known: true, id: "1", name: "Ronit", relation: "Friend" }, s(52));
     expect(memory.summarize(s(60)).split("\n")).toEqual([
       "8s ago: Ronit (Friend) appeared",
       "25s ago: scene — a desk with a laptop",
@@ -121,8 +121,8 @@ describe("summarize", () => {
 
   it("notes when a person is still in view", () => {
     const memory = new WorkingMemory();
-    recordFace(memory, { known: true, id: 1, name: "Ronit" }, s(0));
-    recordFace(memory, { known: true, id: 1, name: "Ronit" }, s(20));
+    recordFace(memory, { known: true, id: "1", name: "Ronit" }, s(0));
+    recordFace(memory, { known: true, id: "1", name: "Ronit" }, s(20));
     expect(memory.summarize(s(22))).toBe("22s ago: Ronit appeared (still in view 2s ago)");
   });
 

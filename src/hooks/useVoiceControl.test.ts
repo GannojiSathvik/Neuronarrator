@@ -398,6 +398,24 @@ describe("push-to-talk server speech-to-text", () => {
     expect(hook.current.isListening).toBe(true);
   });
 
+  it("speaks its echo through the app's voice channel when given one, not the browser directly", () => {
+    const direct = vi.fn();
+    vi.stubGlobal("speechSynthesis", { cancel: vi.fn(), speak: direct });
+    vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
+    vi.stubGlobal("MediaRecorder", undefined);
+    const speak = vi.fn();
+    const { result: hook } = renderHook(() => useVoiceControl({ speak }));
+    act(() => hook.current.startListening());
+    act(() => MockRecognition.current.respond("find my keys"));
+    act(() => hook.current.startListening());
+    act(() => MockRecognition.current.respond("banana"));
+    expect(speak.mock.calls).toEqual([
+      ["Finder, keys.", "command"],
+      ["I heard: banana. Try saying: find my keys, read this, count notes, or describe.", "unrecognized"],
+    ]);
+    expect(direct).not.toHaveBeenCalled();
+  });
+
   it("ignores a server reply that arrives after unmount", async () => {
     const stale = deferred<unknown>();
     invoke.mockReturnValueOnce(stale.promise);

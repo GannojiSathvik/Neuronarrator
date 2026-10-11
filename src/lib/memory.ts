@@ -1,6 +1,8 @@
 export interface ConversationMemory {
-  id?: number;
-  personId: number;
+  /** The row's uuid in public.notes. */
+  id: string;
+  /** The uuid of the person (public.people) this note is about. */
+  personId: string;
   title: string;
   body: string;
   occurredAt: Date;
@@ -37,14 +39,16 @@ export function tokenize(text: string): string[] {
 /** BM25 over one person's notes. Scope BEFORE ranking to prevent cross-person recall. */
 export function searchMemories(
   memories: ConversationMemory[],
-  personId: number,
+  personId: string | undefined,
   query: string,
 ): MemoryHit[] {
   const scoped = memories.filter((memory) => memory.personId === personId);
   const terms = [...new Set(tokenize(query))];
   const newestFirst = (a: MemoryHit, b: MemoryHit) =>
     b.memory.occurredAt.getTime() - a.memory.occurredAt.getTime() ||
-    (b.memory.id ?? 0) - (a.memory.id ?? 0);
+    // Ids are uuids with no order of their own, so a tie goes to the note saved last
+    b.memory.createdAt.getTime() - a.memory.createdAt.getTime() ||
+    (a.memory.id < b.memory.id ? 1 : a.memory.id > b.memory.id ? -1 : 0);
   if (!query.trim())
     return scoped
       .map((memory) => ({ memory, score: 0, matchedTerms: [] }))
@@ -162,7 +166,7 @@ export const personNotesLength = (people: PersonNotes[]) =>
  */
 export function selectPersonNotes(
   memories: ConversationMemory[],
-  personId: number,
+  personId: string,
   question: string,
   top = 3,
   fallback = 2,
@@ -213,7 +217,7 @@ export function capPersonNotes(people: PersonNotes[], maxChars = PERSON_NOTES_MA
 }
 
 /** People the question names ("what book did Arjun recommend?"), by any part of their name. */
-export function peopleNamedIn<T extends { id?: number; name: string }>(question: string, people: T[]): T[] {
+export function peopleNamedIn<T extends { id?: string; name: string }>(question: string, people: T[]): T[] {
   const words = new Set(question.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
   return people.filter((person) =>
     person.id !== undefined &&

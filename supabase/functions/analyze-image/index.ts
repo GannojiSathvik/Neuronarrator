@@ -146,7 +146,15 @@ interface KnownFace {
   name: string;
   relation: string;
   daysSinceLastSeen?: number;
+  // Which third of the photo the recognised face is in (from on-device face recognition)
+  position?: string;
 }
+
+const FACE_POSITIONS: Record<string, string> = {
+  left: "on the left of the photo",
+  middle: "in the middle of the photo",
+  right: "on the right of the photo",
+};
 
 interface VisionResult {
   text_content: string;
@@ -304,6 +312,7 @@ serve(async (req) => {
     if (knownFaces.length > 0 && (mode === "general" || question)) {
       const faceLines = knownFaces.map((f: KnownFace) => {
         let line = `${f.name} — ${f.relation}`;
+        if (typeof f.position === "string" && FACE_POSITIONS[f.position]) line += `, ${FACE_POSITIONS[f.position]}`;
         if (f.daysSinceLastSeen !== undefined && f.daysSinceLastSeen > 0) {
           if (f.daysSinceLastSeen === 1) line += ` (last seen yesterday)`;
           else if (f.daysSinceLastSeen < 7) line += ` (last seen ${f.daysSinceLastSeen} days ago)`;
@@ -314,7 +323,7 @@ serve(async (req) => {
         }
         return line;
       }).join("; ");
-      userPrompt += `\n\nPeople I recognize here: ${faceLines}. Use their names naturally. Mention their relationship and when you last saw them if it's been a while (more than a day). If you just saw them today, don't mention timing.`;
+      userPrompt += `\n\nPeople I recognize here: ${faceLines}. Use their names naturally. Mention their relationship and when you last saw them if it's been a while (more than a day). If you just saw them today, don't mention timing. These are the ONLY people I recognize. A name belongs only to the person at the position given for it. Anyone else in the photo is someone I don't know: never give them one of these names, and if you can't tell which person a name belongs to, don't use the name.`;
     }
 
     // Memory only accompanies a question: what happened recently, then saved notes per person

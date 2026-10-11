@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { boxIoU, EMPTY_TRACKER, matchBoxes, MAX_FACES, pickProminent, TRACK_HOLD_MS, updateTracks } from "./faceTracks";
+import { addMissedFaces, boxIoU, EMPTY_TRACKER, matchBoxes, MAX_FACES, pickProminent, TRACK_HOLD_MS, updateTracks } from "./faceTracks";
 
 const box = (x: number, y = 100, size = 100) => ({ x, y, width: size, height: size });
 const idAt = (state: { tracks: { id: number; box: { x: number; y: number } }[] }, x: number, y = 100) =>
@@ -104,5 +104,22 @@ describe("updateTracks", () => {
     state = updateTracks(state, [], TRACK_HOLD_MS * 2);
     state = updateTracks(state, [box(100)], TRACK_HOLD_MS * 3);
     expect(idAt(state, 100)).not.toBe(a);
+  });
+});
+
+describe("addMissedFaces", () => {
+  const face = (x: number) => ({ x, y: 0, width: 100, height: 100 });
+  const boxOf = (box: ReturnType<typeof face>) => box;
+
+  it("adds a face only the second detector found", () => {
+    expect(addMissedFaces([face(0)], [face(400)], boxOf)).toEqual([face(0), face(400)]);
+  });
+
+  it("does not count a face both detectors found twice", () => {
+    expect(addMissedFaces([face(0)], [face(10), face(400)], boxOf)).toEqual([face(0), face(400)]);
+  });
+
+  it("keeps the first detector's faces when the second finds nothing new", () => {
+    expect(addMissedFaces([face(0), face(400)], [], boxOf)).toEqual([face(0), face(400)]);
   });
 });

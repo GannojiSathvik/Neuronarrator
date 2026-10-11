@@ -32,6 +32,8 @@ export interface KnownFaceInfo {
   relation: string;
   daysSinceLastSeen?: number;
   isLongAbsence?: boolean;
+  /** Which third of the photo the person is in, so the model names the right one. */
+  position?: "left" | "middle" | "right";
 }
 
 /** Memory sent with a spoken question: what happened recently, and saved notes about the people. */

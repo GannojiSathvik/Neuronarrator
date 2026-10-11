@@ -1,41 +1,10 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import * as faceapi from 'face-api.js';
 import { faceDB, type FaceRecord, type RelationType } from '@/lib/faceDatabase';
+import { libraryStore } from '@/lib/libraryStore';
 import type { Rect } from '@/lib/facePlacement';
-import { assignIdentities } from '@/lib/faceIdentity';
+import { assignIdentities, isEnrolmentQuality, toFloat32Array } from '@/lib/faceIdentity';
+import { detectFacesWithDescriptors, loadFaceModels, MIN_DETECTION_SCORE } from '@/lib/faceModels';
 import { pickProminent } from '@/lib/faceTracks';
-
-// Model CDN URL
-const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
-
-// Primary detector: SSD MobileNet (good for frontal faces)
-const SSD_OPTIONS = new faceapi.SsdMobilenetv1Options({ minConfidence: 0.25 });
-
-// Fallback detector: TinyFaceDetector (better for angled/side faces)
-const TINY_OPTIONS = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.3 });
-
-// The first inference of each network compiles its GPU shaders, which took 4-12 s in testing and
-// landed on the user's first Describe. Run every network once on a blank frame while loading.
-async function warmUpModels(): Promise<void> {
-  const started = performance.now();
-  try {
-    const blank = document.createElement('canvas');
-    blank.width = 160;
-    blank.height = 160;
-    await faceapi.detectSingleFace(blank, SSD_OPTIONS);
-    await faceapi.detectSingleFace(blank, TINY_OPTIONS);
-    // No face on a blank frame, so call the landmark and descriptor networks directly.
-    await faceapi.detectFaceLandmarks(blank);
-    await faceapi.computeFaceDescriptor(blank);
-    console.log(`[Face] Models warmed up in ${Math.round(performance.now() - started)} ms`);
-  } catch (error) {
-    // Only a speed-up: recognition still works, just slower the first time.
-    console.warn('[Face] Warm-up skipped:', error);
-  }
-}
-
-// Min detection score to proceed with matching (reject garbage detections)
-const MIN_DETECTION_SCORE = 0.35;
 
 // Time thresholds for contextual announcements
 const DAYS_THRESHOLD = 3;
@@ -53,7 +22,8 @@ export interface FaceMatch {
   known: boolean;
   descriptor?: Float32Array;
   distance?: number;
-  id?: number;
+  /** The saved person's id (a uuid in public.people). */
+  id?: string;
   context?: FaceContext;
   /** Where the face is, in the video's own pixels (joins it to a tracked box for the HUD). */
   box?: Rect;
@@ -71,37 +41,19 @@ export interface UseFaceRecognitionReturn {
   isProcessing: boolean;
   storedFacesCount: number;
   detectAndMatch: (videoElement: HTMLVideoElement) => Promise<FaceMatch | null>;
-  detectAndMatchAll: (videoElement: HTMLVideoElement) => Promise<FaceMatch[] | null>;
+  /** `expectedFaces`: how many faces the live tracker sees, so a missed one is looked for again. */
+  detectAndMatchAll: (videoElement: HTMLVideoElement, expectedFaces?: number) => Promise<FaceMatch[] | null>;
   registerCurrentFace: (
     name: string,
     relation: RelationType,
-    options?: { descriptor?: Float32Array | null; personId?: number },
+    options?: { descriptor?: Float32Array | null; personId?: string },
   ) => Promise<boolean>;
   loadModels: () => Promise<void>;
   retryLoadModels: () => Promise<void>;
   refreshStoredFaces: () => Promise<void>;
-  clearAllFaces: () => Promise<void>;
+  /** Forget every saved face. Resolves false when the database could not be changed. */
+  clearAllFaces: () => Promise<boolean>;
   generateSpeechText: (match: FaceMatch) => string;
-}
-
-/**
- * Safely reconstruct a Float32Array from whatever IndexedDB stored.
- * Dexie may give us a Float32Array, a plain object with numeric keys, or a regular array.
- */
-function toFloat32Array(data: unknown): Float32Array | null {
-  if (data instanceof Float32Array) return data;
-  if (data instanceof ArrayBuffer) return new Float32Array(data);
-  if (Array.isArray(data)) return new Float32Array(data);
-  if (data && typeof data === 'object') {
-    // Plain object with numeric keys from JSON round-trip
-    const values = Object.keys(data)
-      .sort((a, b) => Number(a) - Number(b))
-      .map(k => Number((data as Record<string, unknown>)[k]));
-    if (values.length === 128 && values.every(v => !isNaN(v))) {
-      return new Float32Array(values);
-    }
-  }
-  return null;
 }
 
 function daysBetween(date1: Date, date2: Date): number {
@@ -132,7 +84,8 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
   const [storedFacesCount, setStoredFacesCount] = useState(0);
 
   const storedFacesRef = useRef<FaceRecord[]>([]);
-  const isProcessingRef = useRef(false);
+  // The run in progress, shared with anyone who asks meanwhile (see detectAndMatchAll)
+  const inFlightRef = useRef<Promise<FaceMatch[] | null> | null>(null);
   // Mirror of lastUnknownDescriptor so registerCurrentFace sees a descriptor set by a
   // detectAndMatch call that completed in the same tick (before React re-renders)
   const lastUnknownDescriptorRef = useRef<Float32Array | null>(null);
@@ -142,20 +95,23 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
     setLastUnknownDescriptor(descriptor);
   }, []);
 
-  const refreshStoredFaces = useCallback(async () => {
-    try {
-      const faces = await faceDB.getAllFaces();
-      const enrolled = faces.filter(face => !!face.descriptor && !face.isSample);
-      storedFacesRef.current = enrolled;
-      setStoredFacesCount(enrolled.length);
-    } catch (error) {
-      console.error('[Face] Error loading stored faces:', error);
-    }
+  // The saved people come from the copy the app keeps in memory (loaded from Postgres once after
+  // sign-in and updated after every change), so reading them never waits for the network.
+  const readStoredFaces = useCallback(() => {
+    const enrolled = faceDB.cachedFaces().filter(face => !!face.descriptor && !face.isSample);
+    storedFacesRef.current = enrolled;
+    setStoredFacesCount(enrolled.length);
   }, []);
 
+  const refreshStoredFaces = useCallback(async () => {
+    readStoredFaces();
+  }, [readStoredFaces]);
+
+  // Follow the copy in memory: a person added, renamed or deleted (or a sign-in/out) shows here
   useEffect(() => {
-    refreshStoredFaces();
-  }, [refreshStoredFaces]);
+    readStoredFaces();
+    return faceDB.onChange(readStoredFaces);
+  }, [readStoredFaces]);
 
   // Load models sequentially with retry
   const loadModels = useCallback(async () => {
@@ -170,12 +126,7 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       try {
         console.log(`[Face] Loading models (attempt ${attempt}/${maxRetries})`);
-        await faceapi.nets.ssdMobilenetv1.loadFromUri(MODEL_URL);
-        await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
-        await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
-        await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
-        console.log('[Face] All models loaded (SSD + TinyFace + Landmarks + Recognition)');
-        await warmUpModels();
+        await loadFaceModels();
         setIsModelsLoaded(true);
         setIsLoadingModels(false);
         setModelLoadError(null);
@@ -209,41 +160,28 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
 
   // Main detection and matching pipeline: every face in view (up to MAX_FACES), each matched
   // one-to-one against the saved people. Returns null when it couldn't run (models not loaded,
-  // a run already in progress, an error) and [] when there is simply nobody in view.
-  const detectAndMatchAll = useCallback(async (videoElement: HTMLVideoElement): Promise<FaceMatch[] | null> => {
-    if (!isModelsLoaded) {
-      console.warn('[Face] Models not loaded yet');
-      return null;
-    }
-
-    if (isProcessingRef.current) return null;
-    isProcessingRef.current = true;
+  // an error) and [] when there is simply nobody in view.
+  const runDetectAndMatch = useCallback(async (videoElement: HTMLVideoElement, expectedFaces: number): Promise<FaceMatch[] | null> => {
     setIsProcessing(true);
 
     try {
-      // Try SSD MobileNet first (best for frontal faces)
-      let detections = await faceapi
-        .detectAllFaces(videoElement, SSD_OPTIONS)
-        .withFaceLandmarks()
-        .withFaceDescriptors();
+      // Take the saved people as they are in memory right now: one added, renamed or deleted in
+      // the Memory space since this screen opened must not be matched from an old copy. This is
+      // a plain read with no database call, so matching never waits for the network.
+      readStoredFaces();
 
-      // If SSD found nothing, try TinyFaceDetector (better at side/angled faces)
-      if (!detections || detections.length === 0) {
-        console.log('[Face] SSD found nothing, trying TinyFaceDetector...');
-        detections = await faceapi
-          .detectAllFaces(videoElement, TINY_OPTIONS)
-          .withFaceLandmarks()
-          .withFaceDescriptors();
-      }
+      // SSD MobileNet first, TinyFaceDetector for anyone it missed (see faceModels)
+      const detections = await detectFacesWithDescriptors(videoElement, expectedFaces);
 
       // Reject low-confidence detections (garbage boxes), then keep the most prominent few:
       // landmarks and descriptors already ran, but matching and the HUD stay bounded.
       const faces = pickProminent(
-        (detections ?? [])
+        detections
           .filter(d => d.detection.score >= MIN_DETECTION_SCORE)
           .map(d => {
             const { x, y, width, height } = d.detection.box;
-            return { box: { x, y, width, height }, score: d.detection.score, descriptor: new Float32Array(d.descriptor) };
+            const box = { x, y, width, height };
+            return { box, score: d.detection.score, descriptor: new Float32Array(d.descriptor), clear: isEnrolmentQuality(d.detection.score, box) };
           }),
       );
 
@@ -267,7 +205,8 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
       const assignments = assignIdentities(faces.map(face => face.descriptor), people.map(person => person.descriptor));
       const now = new Date();
       const matches: FaceMatch[] = faces.map((face, index) => {
-        const { person, distance } = assignments[index];
+        const { person, distance, ambiguous } = assignments[index];
+        if (ambiguous) console.log(`[Face] Too close to call between two saved people (${distance.toFixed(3)}); left unknown`);
         if (person === null) {
           return { name: 'Unknown', known: false, descriptor: face.descriptor, distance: people.length ? distance : undefined, box: face.box };
         }
@@ -292,30 +231,44 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
       console.log(`[Face] ${matches.length} face(s): ${matches.map(m => `${m.name}${m.distance !== undefined ? ` (${m.distance.toFixed(3)})` : ''}`).join(', ')}`);
 
       // Never train on an unconfirmed prediction: a false positive would corrupt enrollment.
-      // A failed timestamp write must not turn a successful match into "no face".
-      const known = matches.filter(match => match.known && match.id !== undefined);
-      await Promise.all(known.map(match =>
-        faceDB.updateLastSeen(match.id as number).catch(err => console.error('[Face] Failed to update lastSeen:', err))
-      ));
+      // "Last seen" is saved in the background and not waited for: a slow or failed database
+      // write must not delay the result or turn a successful match into "no face".
+      for (const match of matches) {
+        if (!match.known || match.id === undefined) continue;
+        faceDB.updateLastSeen(match.id).catch(err => libraryStore.reportBackgroundFailure('Saving when a person was last seen', err));
+      }
 
       // The most prominent face stays lastMatch for single-face callers; the most prominent
-      // stranger is the one "neuro remember X" and the Add button save.
+      // stranger is the one "neuro remember X" and the Add button save. Only a clear, large
+      // enough face may be saved: a poor signature makes that person match strangers later.
       setLastMatch(matches[0]);
       setLastMatches(matches);
-      updateLastUnknownDescriptor(matches.find(match => !match.known)?.descriptor ?? null);
-
-      // Refresh last-seen timestamps before the next cycle
-      if (known.length > 0) refreshStoredFaces();
+      const savable = matches.findIndex((match, index) => !match.known && faces[index].clear);
+      updateLastUnknownDescriptor(savable === -1 ? null : matches[savable].descriptor ?? null);
 
       return matches;
     } catch (error) {
       console.error('[Face] Detection error:', error);
       return null;
     } finally {
-      isProcessingRef.current = false;
       setIsProcessing(false);
     }
-  }, [isModelsLoaded, refreshStoredFaces, updateLastUnknownDescriptor]);
+  }, [readStoredFaces, updateLastUnknownDescriptor]);
+
+  // A caller that asks while a run is in progress gets that run's result instead of nothing, so
+  // a Describe tapped during a background pass still hears who is there.
+  const detectAndMatchAll = useCallback((videoElement: HTMLVideoElement, expectedFaces = 0): Promise<FaceMatch[] | null> => {
+    if (!isModelsLoaded) {
+      console.warn('[Face] Models not loaded yet');
+      return Promise.resolve(null);
+    }
+    if (inFlightRef.current) return inFlightRef.current;
+    const run = runDetectAndMatch(videoElement, expectedFaces).finally(() => {
+      inFlightRef.current = null;
+    });
+    inFlightRef.current = run;
+    return run;
+  }, [isModelsLoaded, runDetectAndMatch]);
 
   // Single-face form: the most prominent face only, as before multi-face support.
   const detectAndMatch = useCallback(async (videoElement: HTMLVideoElement): Promise<FaceMatch | null> => {
@@ -331,7 +284,7 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
   const registerCurrentFace = useCallback(async (
     name: string,
     relation: RelationType,
-    options?: { descriptor?: Float32Array | null; personId?: number },
+    options?: { descriptor?: Float32Array | null; personId?: string },
   ): Promise<boolean> => {
     const descriptor = options?.descriptor ?? lastUnknownDescriptorRef.current;
     const personId = options?.personId;
@@ -341,7 +294,6 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
     }
 
     try {
-      // Store as a plain Array for reliable IndexedDB serialization
       const id = personId !== undefined
         ? await faceDB.enrollFace(personId, descriptor)
         : await faceDB.addFace(name.trim(), descriptor, relation);
@@ -375,15 +327,17 @@ export function useFaceRecognition(): UseFaceRecognitionReturn {
     }
   }, [refreshStoredFaces, updateLastUnknownDescriptor]);
 
-  const clearAllFaces = useCallback(async () => {
+  const clearAllFaces = useCallback(async (): Promise<boolean> => {
     try {
       await faceDB.clearAllFaces();
       await refreshStoredFaces();
       setLastMatch(null);
       setLastMatches([]);
       updateLastUnknownDescriptor(null);
+      return true;
     } catch (error) {
       console.error('[Face] Error clearing faces:', error);
+      return false;
     }
   }, [refreshStoredFaces, updateLastUnknownDescriptor]);
 

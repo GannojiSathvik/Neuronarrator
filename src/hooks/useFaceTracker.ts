@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as faceapi from "face-api.js";
 import type { Rect, Size } from "@/lib/facePlacement";
 import { EMPTY_TRACKER, pickProminent, updateTracks, type TrackerState } from "@/lib/faceTracks";
 
-// Detection only (no landmarks, no descriptor): a few milliseconds per frame, so it can run
-// several times a second to keep a label next to each face. Recognition stays in the slower
-// capture loop.
-const TRACK_OPTIONS = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
+// Detection only (no landmarks, no descriptor), so it can run several times a second to keep a
+// label next to each face. Recognition stays in the slower capture loop.
+// The frame is shrunk to inputSize and faces under about 50 px there are missed. At 224 a face
+// had to fill roughly a quarter of the frame's width, so a second person sitting further back was
+// never tracked (and so never labelled). 416 follows faces about half that size.
+const TRACK_OPTIONS = new faceapi.TinyFaceDetectorOptions({ inputSize: 416, scoreThreshold: 0.35 });
 const TRACK_INTERVAL_MS = 250;
 
 export interface TrackedFace {
@@ -28,6 +30,9 @@ export function useFaceTracker(
   isPaused: () => boolean = () => false,
 ): TrackedFace[] {
   const [faces, setFaces] = useState<TrackedFace[]>([]);
+  // Ids keep counting up across restarts (mode switch, video stopped and started), so a name
+  // bound to an old id can never land on a new face that happens to get the same number.
+  const nextIdRef = useRef(EMPTY_TRACKER.nextId);
 
   useEffect(() => {
     if (!enabled) {
@@ -36,7 +41,7 @@ export function useFaceTracker(
     }
     let cancelled = false;
     let timer: number | undefined;
-    let state: TrackerState = EMPTY_TRACKER;
+    let state: TrackerState = { tracks: [], nextId: nextIdRef.current };
 
     const tick = async () => {
       const video = getVideo();
@@ -48,6 +53,7 @@ export function useFaceTracker(
             detections.map(({ box: { x, y, width, height }, score }) => ({ box: { x, y, width, height }, score })),
           ).map((face) => face.box);
           state = updateTracks(state, boxes, Date.now());
+          nextIdRef.current = state.nextId;
           const size = { width: video.videoWidth, height: video.videoHeight };
           const next = pickProminent(state.tracks).map(({ id, box }) => ({ id, box, video: size }));
           // Skip the re-render when nobody was or is in view (the common idle case)

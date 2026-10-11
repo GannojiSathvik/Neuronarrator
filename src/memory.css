@@ -1172,6 +1172,25 @@
 .dictation-status {
   font-style: italic;
 }
+.face-capture-video {
+  width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+  border-radius: 7px;
+  background: #354d3d;
+  /* Mirrored like a selfie preview; the frame face-api reads is not affected */
+  transform: scaleX(-1);
+}
+.face-capture-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.face-capture > p:last-child {
+  margin-bottom: 0;
+  min-height: 1em;
+}
 .about-memory {
   font-size: 14px;
   color: #7c8c70;

@@ -45,7 +45,8 @@ export interface HudState {
 export interface HudMatch {
   known: boolean;
   name: string;
-  id?: number;
+  /** The saved person's id (a uuid); the tracker's own ids are separate and stay numbers. */
+  id?: string;
   relation?: string;
   /** Latest saved note for this person, if any. */
   memory?: string;
@@ -62,6 +63,11 @@ export interface RealHudInput {
   mirrored: boolean;
   /** The last full recognition (identities); the tracker only knows where faces are. */
   matches: HudMatch[];
+  /**
+   * Which match each tracked face is (see bindMatchesToTracks). Without it the faces are joined
+   * by position, which is only right while the recognition is fresh.
+   */
+  bindings?: FaceBindings;
   screen: Size;
   caption?: HudCaption;
   hazard?: HudHazard;
@@ -83,8 +89,41 @@ export function joinTrackedToMatches(tracked: { box: Rect }[], matches: { box?: 
   );
 }
 
+/** Tracker id → index into the last recognition's matches. */
+export type FaceBindings = Record<number, number>;
+
+/** After a recognition, a face the tracker only picks up now may still be joined to it this long. */
+export const LATE_BIND_MS = 6000;
+
+/**
+ * Give recognised faces to tracks. A name belongs to a track id (one face followed from frame to
+ * frame), not to a place on screen: joining by position every frame would hand an old result's
+ * name to whoever stands there later. So the join by overlap happens once, when the recognition
+ * is fresh, and is then remembered. `existing` pairs are kept; only tracks and matches that are
+ * still free are paired.
+ */
+export function bindMatchesToTracks(
+  tracked: { id: number; box: Rect }[],
+  matches: { box?: Rect }[],
+  existing: FaceBindings = {},
+): FaceBindings {
+  const taken = new Set(Object.values(existing));
+  const freeTracks = tracked.filter((face) => !(face.id in existing));
+  const freeMatches = matches.map((match, index) => ({ box: match.box, index })).filter((match) => !taken.has(match.index));
+  if (freeTracks.length === 0 || freeMatches.length === 0) return existing;
+  const joined = joinTrackedToMatches(freeTracks, freeMatches);
+  if (joined.every((index) => index === -1)) return existing;
+  const next = { ...existing };
+  freeTracks.forEach((face, i) => {
+    if (joined[i] !== -1) next[face.id] = freeMatches[joined[i]].index;
+  });
+  return next;
+}
+
 export function buildHudFromReal(input: RealHudInput): HudState {
-  const joined = joinTrackedToMatches(input.trackedFaces, input.matches);
+  const joined = input.bindings
+    ? input.trackedFaces.map((tracked) => input.bindings![tracked.id] ?? -1)
+    : joinTrackedToMatches(input.trackedFaces, input.matches);
   const faces: HudFace[] = [];
   input.trackedFaces.forEach((tracked, i) => {
     const match = joined[i] === -1 ? undefined : input.matches[joined[i]];

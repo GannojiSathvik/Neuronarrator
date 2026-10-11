@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState } from "react";
 import { WorkingMemory, recordFace, recordFrame, recordQuestion, type ObservedFrame } from "@/lib/workingMemory";
 import { sightingDue } from "@/lib/memory";
+import { libraryStore } from "@/lib/libraryStore";
 import { memoryRepository } from "@/lib/memoryRepository";
 
 interface SeenFace {
   known: boolean;
-  id?: number;
+  id?: string;
   name?: string;
   context?: { relation?: string };
 }
@@ -17,7 +18,7 @@ interface SeenFace {
 export function useWorkingMemory() {
   const [memory] = useState(() => new WorkingMemory());
   // When each person's last sighting was saved this session (once per SIGHTING_INTERVAL_MS)
-  const sightingsRef = useRef(new Map<number, number>());
+  const sightingsRef = useRef(new Map<string, number>());
 
   return useMemo(() => {
     return {
@@ -31,7 +32,11 @@ export function useWorkingMemory() {
         if (!face.known || face.id === undefined || !sightingDue(sightingsRef.current.get(face.id), now)) return;
         sightingsRef.current.set(face.id, now);
         memoryRepository.saveSighting(face.id, new Date(now))
-          .catch((error) => console.warn("[Memory] Couldn't save sighting:", error));
+          // Never let a failed save interrupt the camera loop: log it, show the status message
+          .catch((error) => {
+            sightingsRef.current.delete(face.id!);
+            libraryStore.reportBackgroundFailure("Saving a sighting", error);
+          });
       },
       recordQuestion: (question: string, answer: string | null) =>
         recordQuestion(memory, question, answer, Date.now()),

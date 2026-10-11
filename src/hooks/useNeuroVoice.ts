@@ -8,6 +8,8 @@ interface SpeakOptions {
   rate?: number;
   pitch?: number;
   speaker?: "anushka" | "abhilash";
+  /** "browser" skips the server voice and speaks at once (short push-to-talk echoes). */
+  engine?: "browser";
   onEnd?: () => void;
 }
 
@@ -112,6 +114,45 @@ export const useNeuroVoice = () => {
     isBusyRef.current = false;
   }, [clearTimers]);
 
+  // The browser's own voice: the fallback when the server voice fails, and the engine for lines
+  // that ask for it. Only ever called for the current generation, after stopCurrentAudio().
+  const speakWithBrowser = useCallback((text: string, options: SpeakOptions, thisGen: number) => {
+    if (!window.speechSynthesis) {
+      console.log("[TTS] No TTS available, firing onEnd immediately");
+      fireOnEnd();
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(text);
+    // Slow and slightly low, matching the calm narration voice
+    utterance.rate = options.rate ?? 0.9;
+    utterance.pitch = options.pitch ?? 0.95;
+    utterance.volume = 1.0;
+    applyFemaleVoice(utterance);
+
+    utterance.onend = () => {
+      console.log("[TTS] Browser TTS ended");
+      if (thisGen === speakGeneration) fireOnEnd();
+    };
+
+    utterance.onerror = (e) => {
+      console.error("[TTS] Browser TTS error:", e);
+      if (thisGen === speakGeneration) fireOnEnd();
+    };
+
+    isPlayingRef.current = true;
+    window.speechSynthesis.speak(utterance);
+
+    // Safety timer for browser TTS, sized to the text. A fixed 7s cut off any
+    // description longer than ~17 words. Browser voices run ~12 chars/s at rate 1.
+    const estimatedMs = (text.length / 12) * 1000 / utterance.rate;
+    safetyTimerRef.current = window.setTimeout(() => {
+      console.warn("[TTS] Browser TTS safety timer fired");
+      if (thisGen === speakGeneration) fireOnEnd();
+    }, estimatedMs + 3000);
+  }, [fireOnEnd]);
+
+  // The one place speech starts. Whatever was being said, loaded or queued, on either engine,
+  // is stopped first, so two voices never sound at once: the newest line wins.
   const speak = useCallback(async (text: string, priority: number = 5, options: SpeakOptions = {}) => {
     if (!text || !text.trim()) {
       console.log("[TTS] Empty text, skipping");
@@ -122,12 +163,24 @@ export const useNeuroVoice = () => {
     // Stop anything currently playing/loading
     stopCurrentAudio();
 
+    // A tab in the background stays quiet, so a second copy of the app left open in another tab
+    // can't talk over the one in use. Its onEnd is dropped; the watchdog resumes an active loop.
+    if (document.hidden) {
+      console.log("[TTS] Tab is hidden, not speaking");
+      return;
+    }
+
     // Track this generation to detect stale responses
     speakGeneration += 1;
     const thisGen = speakGeneration;
 
     onEndCallbackRef.current = options.onEnd || null;
     isBusyRef.current = true;
+
+    if (options.engine === "browser") {
+      speakWithBrowser(text, options, thisGen);
+      return;
+    }
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -207,6 +260,9 @@ export const useNeuroVoice = () => {
         }
       };
 
+      // Browser speech started outside this hook while the audio was loading (speak() cancelled
+      // it once already, before the request) must not carry on underneath the server voice.
+      window.speechSynthesis?.cancel();
       currentSourceRef.current = source;
       isPlayingRef.current = true;
       source.start(0);
@@ -229,40 +285,9 @@ export const useNeuroVoice = () => {
       console.error("[TTS] Sarvam TTS failed, trying browser fallback:", err);
 
       // Fallback to browser TTS
-      if (window.speechSynthesis) {
-        const utterance = new SpeechSynthesisUtterance(text);
-        // Slow and slightly low, matching the calm narration voice
-        utterance.rate = options.rate ?? 0.9;
-        utterance.pitch = options.pitch ?? 0.95;
-        utterance.volume = 1.0;
-        applyFemaleVoice(utterance);
-
-        utterance.onend = () => {
-          console.log("[TTS] Browser TTS ended");
-          if (thisGen === speakGeneration) fireOnEnd();
-        };
-
-        utterance.onerror = (e) => {
-          console.error("[TTS] Browser TTS error:", e);
-          if (thisGen === speakGeneration) fireOnEnd();
-        };
-
-        isPlayingRef.current = true;
-        window.speechSynthesis.speak(utterance);
-
-        // Safety timer for browser TTS, sized to the text. A fixed 7s cut off any
-        // description longer than ~17 words. Browser voices run ~12 chars/s at rate 1.
-        const estimatedMs = (text.length / 12) * 1000 / utterance.rate;
-        safetyTimerRef.current = window.setTimeout(() => {
-          console.warn("[TTS] Browser TTS safety timer fired");
-          if (thisGen === speakGeneration) fireOnEnd();
-        }, estimatedMs + 3000);
-      } else {
-        console.log("[TTS] No TTS available, firing onEnd immediately");
-        fireOnEnd();
-      }
+      speakWithBrowser(text, options, thisGen);
     }
-  }, [fireOnEnd, stopCurrentAudio]);
+  }, [fireOnEnd, stopCurrentAudio, speakWithBrowser]);
 
   const stop = useCallback(() => {
     stopCurrentAudio();
@@ -271,6 +296,15 @@ export const useNeuroVoice = () => {
   // Stop any playing / pending speech when the component using this hook unmounts
   useEffect(() => {
     return () => stopCurrentAudio();
+  }, [stopCurrentAudio]);
+
+  // Stop talking when this tab goes to the background (see the hidden check in speak)
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) stopCurrentAudio();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
   }, [stopCurrentAudio]);
 
   const isSpeaking = useCallback(() => {

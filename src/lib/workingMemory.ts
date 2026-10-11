@@ -1,6 +1,6 @@
 // Working (short-term) memory: what happened in the last few minutes, so a spoken question like
 // "what did I just see?" or "who was here a moment ago?" can be answered. It lives only in this
-// tab's memory: nothing here is written to IndexedDB or kept after a reload.
+// tab's memory: nothing here is written to the database or kept after a reload.
 import { isRephrasing } from "./novelty";
 import { memoryExcerpt } from "./memory";
 
@@ -11,7 +11,7 @@ export interface WorkingMemoryEntry {
   at: number;
   kind: WorkingMemoryKind;
   text: string;
-  personId?: number;
+  personId?: string;
   /** When a merged near-duplicate last confirmed it. Absent until something merges into it. */
   lastAt?: number;
 }
@@ -73,7 +73,7 @@ export class WorkingMemory {
     private readonly maxEntries = WORKING_MEMORY_MAX_ENTRIES,
   ) {}
 
-  record(kind: WorkingMemoryKind, text: string, now: number, personId?: number): void {
+  record(kind: WorkingMemoryKind, text: string, now: number, personId?: string): void {
     const clean = text.replace(/\s+/g, " ").trim();
     if (!clean) return;
     this.prune(now);
@@ -97,10 +97,10 @@ export class WorkingMemory {
   }
 
   /** Person ids seen in the window, most recently seen first. */
-  recentPeople(now: number): number[] {
+  recentPeople(now: number): string[] {
     const ids = this.recentWithin(this.windowMs, now)
       .map((entry) => entry.personId)
-      .filter((id): id is number => id !== undefined);
+      .filter((id): id is string => id !== undefined);
     return [...new Set(ids)];
   }
 
@@ -131,7 +131,7 @@ export class WorkingMemory {
     kind: WorkingMemoryKind,
     text: string,
     now: number,
-    personId?: number,
+    personId?: string,
   ): WorkingMemoryEntry | undefined {
     // A question or answer is always its own event, even when asked twice
     if (kind === "question" || kind === "answer") return undefined;
@@ -169,7 +169,7 @@ export function recordFrame(memory: WorkingMemory, frame: ObservedFrame, now: nu
 /** Record a face: a known person by name and relation, or an unknown one. */
 export function recordFace(
   memory: WorkingMemory,
-  face: { known: boolean; id?: number; name?: string; relation?: string },
+  face: { known: boolean; id?: string; name?: string; relation?: string },
   now: number,
 ): void {
   if (face.known && face.id !== undefined && face.name) {

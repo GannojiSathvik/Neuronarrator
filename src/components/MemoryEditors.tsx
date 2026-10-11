@@ -1,5 +1,11 @@
-import { useState, type FormEvent } from "react";
-import { Mic, Square, Loader2, ShieldCheck } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { Camera, Mic, Square, Loader2, ShieldCheck } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -8,10 +14,17 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  faceDB,
   RELATION_OPTIONS,
   type FaceRecord,
   type RelationType,
 } from "@/lib/faceDatabase";
+import {
+  cameraErrorMessage,
+  duplicateFaceMessage,
+  FACE_MESSAGES,
+} from "@/lib/faceCapture";
+import { findMatchingPerson } from "@/lib/faceIdentity";
 import type { ConversationMemory } from "@/lib/memory";
 import { memoryRepository } from "@/lib/memoryRepository";
 import { useMemoryDictation } from "@/hooks/useMemoryDictation";
@@ -26,18 +39,133 @@ export function PersonEditor({
   onSaved,
 }: {
   onClose: () => void;
-  onSaved: (id: number) => void;
+  onSaved: (id: string) => void;
 }) {
   const [name, setName] = useState("");
   const [relation, setRelation] = useState<RelationType>("Friend");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Optional face photo. Only the 128-number descriptor is kept, never the picture.
+  const [camera, setCamera] = useState<"off" | "starting" | "on">("off");
+  const [capturing, setCapturing] = useState(false);
+  const [descriptor, setDescriptor] = useState<Float32Array | null>(null);
+  const [faceNote, setFaceNote] = useState<{ tone: "status" | "alert"; text: string } | null>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const mountedRef = useRef(true);
+
+  const stopCamera = useCallback(() => {
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopCamera();
+    };
+  }, [stopCamera]);
+
+  // The <video> only exists once the camera is on, so the stream is attached after that render.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (camera !== "on" || !video || !streamRef.current) return;
+    video.srcObject = streamRef.current;
+    Promise.resolve(video.play()).catch(() => {});
+  }, [camera]);
+
+  // Starts only from the button: a click is the person's go-ahead to open the camera.
+  const startCamera = async () => {
+    if (camera !== "off") return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setFaceNote({ tone: "alert", text: FACE_MESSAGES.unsupported });
+      return;
+    }
+    setDescriptor(null);
+    setFaceNote(null);
+    setCamera("starting");
+    // Start the model download now so it is usually ready by the time the photo is taken.
+    import("@/lib/faceModels").then((models) => models.loadFaceModels()).catch(() => {});
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user" },
+        audio: false,
+      });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      streamRef.current = stream;
+      setCamera("on");
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setCamera("off");
+      setFaceNote({ tone: "alert", text: cameraErrorMessage(err) });
+    }
+  };
+
+  const takePhoto = async () => {
+    const video = videoRef.current;
+    if (capturing || camera !== "on" || !video) return;
+    if (video.readyState < 2 || !video.videoWidth) {
+      setFaceNote({ tone: "alert", text: FACE_MESSAGES.notReady });
+      return;
+    }
+    setCapturing(true);
+    setFaceNote({ tone: "status", text: FACE_MESSAGES.modelsLoading });
+    try {
+      const models = await import("@/lib/faceModels");
+      try {
+        await models.loadFaceModels();
+      } catch {
+        if (mountedRef.current) setFaceNote({ tone: "alert", text: FACE_MESSAGES.modelsFailed });
+        return;
+      }
+      const result = await models.describeSingleFace(video, 3);
+      if (!mountedRef.current) return;
+      if (result.status !== "ok") {
+        setFaceNote({ tone: "alert", text: FACE_MESSAGES[result.status] });
+        return;
+      }
+      const existing = findMatchingPerson(result.descriptor, await faceDB.getAllFaces());
+      if (!mountedRef.current) return;
+      if (existing) {
+        setFaceNote({ tone: "alert", text: duplicateFaceMessage(existing.name) });
+        return;
+      }
+      setDescriptor(result.descriptor);
+      stopCamera();
+      setCamera("off");
+      setFaceNote({ tone: "status", text: FACE_MESSAGES.captured });
+    } catch (err) {
+      console.error("[Face] Photo capture failed:", err);
+      if (mountedRef.current) setFaceNote({ tone: "alert", text: FACE_MESSAGES.failed });
+    } finally {
+      if (mountedRef.current) setCapturing(false);
+    }
+  };
+
+  const turnOffCamera = () => {
+    stopCamera();
+    setCamera("off");
+    setFaceNote(null);
+  };
+
+  const close = () => {
+    if (busy) return;
+    stopCamera();
+    onClose();
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || capturing) return;
     setBusy(true);
     try {
-      onSaved(await memoryRepository.addPerson(name, relation));
+      onSaved(await memoryRepository.addPerson(name, relation, descriptor ?? undefined));
+      stopCamera();
       onClose();
     } catch (err) {
       setError(
@@ -48,7 +176,7 @@ export function PersonEditor({
     }
   };
   return (
-    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent className="memory-dialog">
         <DialogHeader>
           <DialogTitle>A familiar person</DialogTitle>
@@ -83,10 +211,77 @@ export function PersonEditor({
               ))}
             </select>
           </label>
-          <p className="form-hint">
-            A photo is not required. You can connect a face later in Live
-            vision, with their permission.
-          </p>
+          <div className="dictation-box face-capture">
+            <div className="dictation-heading">
+              <Camera size={17} />
+              <strong>Their face</strong>
+              <span>{descriptor ? "Face captured" : "Optional"}</span>
+            </div>
+            <p>
+              Take a photo so the camera can recognise this person later. Ask
+              their permission first. Only a numeric face signature is saved on
+              this device; the photo itself is never stored.
+            </p>
+            {camera === "on" && (
+              <video
+                ref={videoRef}
+                className="face-capture-video"
+                aria-label="Camera preview for this person's face"
+                autoPlay
+                playsInline
+                muted
+              />
+            )}
+            <div className="face-capture-actions">
+              {camera === "on" ? (
+                <>
+                  <button
+                    type="button"
+                    className="memory-button primary"
+                    onClick={takePhoto}
+                    disabled={capturing || busy}
+                  >
+                    {capturing ? (
+                      <Loader2 className="spin" size={16} />
+                    ) : (
+                      <Camera size={15} />
+                    )}
+                    Take photo
+                  </button>
+                  <button
+                    type="button"
+                    className="memory-button secondary"
+                    onClick={turnOffCamera}
+                    disabled={capturing}
+                  >
+                    Turn off camera
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="memory-button secondary"
+                  onClick={startCamera}
+                  disabled={camera === "starting" || busy}
+                >
+                  {camera === "starting" ? (
+                    <Loader2 className="spin" size={16} />
+                  ) : (
+                    <Camera size={15} />
+                  )}
+                  {descriptor ? "Retake photo" : "Turn on camera"}
+                </button>
+              )}
+            </div>
+            {/* Always mounted so screen readers announce each change */}
+            <p
+              role={faceNote?.tone === "alert" ? "alert" : "status"}
+              className={faceNote?.tone === "alert" ? "form-error" : "form-hint"}
+            >
+              {faceNote?.text ??
+                (camera === "starting" ? "Starting the camera…" : "")}
+            </p>
+          </div>
           {error && (
             <p role="alert" className="form-error">
               {error}
@@ -96,16 +291,17 @@ export function PersonEditor({
             <button
               type="button"
               className="memory-button secondary"
-              onClick={onClose}
+              onClick={close}
               disabled={busy}
             >
               Cancel
             </button>
             <button
               className="memory-button primary"
-              disabled={busy || !name.trim()}
+              disabled={busy || capturing || !name.trim()}
             >
-              {busy ? <Loader2 className="spin" size={16} /> : null}Add person
+              {busy ? <Loader2 className="spin" size={16} /> : null}
+              {descriptor ? "Add person with face" : "Add person"}
             </button>
           </div>
         </form>
@@ -282,7 +478,7 @@ export function MemoryEditor({
           <div className="dialog-actions">
             <span>
               <ShieldCheck size={14} />
-              Saved on this device
+              Saved to your account
             </span>
             <button
               type="button"

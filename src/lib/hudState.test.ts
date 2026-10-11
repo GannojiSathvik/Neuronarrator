@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bindMatchesToTracks,
   buildHudFromDemo,
   buildHudFromReal,
   FACE_FADE_MS,
@@ -30,14 +31,14 @@ describe("buildHudFromReal", () => {
   });
 
   it("shows no tag without a tracked box", () => {
-    const hud = buildHudFromReal({ ...base, trackedFaces: [], matches: [{ known: true, name: "Asha", id: 1, box: leftBox }] });
+    const hud = buildHudFromReal({ ...base, trackedFaces: [], matches: [{ known: true, name: "Asha", id: "1", box: leftBox }] });
     expect(hud.faces).toEqual([]);
   });
 
   it("turns a known match into name, relation and memory", () => {
     const hud = buildHudFromReal({
       ...base,
-      matches: [{ known: true, name: "Asha", id: 7, relation: "Friend", memory: "Talked about the trip.", box: leftBox }],
+      matches: [{ known: true, name: "Asha", id: "7", relation: "Friend", memory: "Talked about the trip.", box: leftBox }],
     });
     expect(hud.faces).toEqual([
       {
@@ -57,7 +58,7 @@ describe("buildHudFromReal", () => {
   });
 
   it("still joins a single face to a single result that has no box", () => {
-    const hud = buildHudFromReal({ ...base, matches: [{ known: true, name: "Asha", id: 7 }] });
+    const hud = buildHudFromReal({ ...base, matches: [{ known: true, name: "Asha", id: "7" }] });
     expect(hud.faces.map((face) => face.name)).toEqual(["Asha"]);
   });
 
@@ -86,8 +87,8 @@ describe("buildHudFromReal with several people", () => {
       ...base,
       trackedFaces: tracked,
       matches: [
-        { known: true, name: "Asha", id: 7, box: leftBox },
-        { known: true, name: "Ronit", id: 9, box: rightBox },
+        { known: true, name: "Asha", id: "7", box: leftBox },
+        { known: true, name: "Ronit", id: "9", box: rightBox },
       ],
     });
     expect(hud.faces.map((face) => [face.name, face.screenBox.x])).toEqual([
@@ -101,7 +102,7 @@ describe("buildHudFromReal with several people", () => {
       ...base,
       trackedFaces: [...tracked, { id: 5, box: { x: 500, y: 400, width: 120, height: 120 }, video }],
       matches: [
-        { known: true, name: "Asha", id: 7, box: leftBox },
+        { known: true, name: "Asha", id: "7", box: leftBox },
         { known: false, name: "Unknown", box: rightBox, canEnroll: true },
         { known: false, name: "Unknown", box: { x: 500, y: 400, width: 120, height: 120 } },
       ],
@@ -117,7 +118,7 @@ describe("buildHudFromReal with several people", () => {
     const hud = buildHudFromReal({
       ...base,
       trackedFaces: tracked,
-      matches: [{ known: true, name: "Asha", id: 7, box: leftBox }],
+      matches: [{ known: true, name: "Asha", id: "7", box: leftBox }],
     });
     expect(hud.faces.map((face) => face.name)).toEqual(["Asha"]);
   });
@@ -184,5 +185,46 @@ describe("hazard banner", () => {
       "Stairs going down right in front of you…",
     );
     expect(hazardBannerText([""], "Wet floor")).toBe("Wet floor");
+  });
+});
+
+describe("names stay with the tracked face they were recognised on", () => {
+  const asha = { known: true, name: "Asha", id: "7", box: leftBox };
+
+  it("binds each match to the track it overlaps when the recognition arrives", () => {
+    const tracked = [
+      { id: 3, box: rightBox },
+      { id: 4, box: leftBox },
+    ];
+    expect(bindMatchesToTracks(tracked, [{ box: leftBox }, { box: rightBox }])).toEqual({ 3: 1, 4: 0 });
+  });
+
+  it("does not give an old result's name to a new face standing in the same place", () => {
+    // Asha was recognised on track 1 and has left; a different person (track 2) now sits there.
+    const bindings = bindMatchesToTracks([{ id: 1, box: leftBox }], [asha]);
+    const hud = buildHudFromReal({ ...base, trackedFaces: [{ id: 2, box: leftBox, video }], matches: [asha], bindings });
+    expect(hud.faces).toEqual([]);
+    // Joining by position, as before, would have called the newcomer Asha
+    expect(buildHudFromReal({ ...base, trackedFaces: [{ id: 2, box: leftBox, video }], matches: [asha] }).faces[0].name).toBe("Asha");
+  });
+
+  it("keeps the name on its track when the person moves across the frame", () => {
+    const bindings = bindMatchesToTracks([{ id: 1, box: leftBox }], [asha]);
+    const hud = buildHudFromReal({ ...base, trackedFaces: [{ id: 1, box: rightBox, video }], matches: [asha], bindings });
+    expect(hud.faces.map((face) => [face.name, face.screenBox.x])).toEqual([["Asha", 800]]);
+  });
+
+  it("keeps existing pairs and only joins tracks and matches that are still free", () => {
+    const matches = [{ box: leftBox }, { box: rightBox }];
+    const first = bindMatchesToTracks([{ id: 1, box: leftBox }], matches);
+    expect(first).toEqual({ 1: 0 });
+    // The tracker picks up the second person a moment later; track 1 has since moved onto them
+    const later = bindMatchesToTracks([{ id: 1, box: rightBox }, { id: 2, box: rightBox }], matches, first);
+    expect(later).toEqual({ 1: 0, 2: 1 });
+  });
+
+  it("returns the same object when nothing new can be joined", () => {
+    const first = bindMatchesToTracks([{ id: 1, box: leftBox }], [asha]);
+    expect(bindMatchesToTracks([{ id: 1, box: leftBox }, { id: 2, box: rightBox }], [asha], first)).toBe(first);
   });
 });

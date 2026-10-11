@@ -1,158 +1,104 @@
-import Dexie, { type EntityTable } from "dexie";
-import type { ConversationMemory } from "./memory";
+// People and their saved faces, stored in the Postgres table public.people (Supabase).
+// Reads come from the in-memory copy in libraryStore; writes go to Postgres first and are put in
+// that copy only after the database has confirmed them.
+import { supabase } from "@/integrations/supabase/client";
+import { personFromRow, personToInsert, personToUpdate } from "./dbRows";
+import { dbCall, libraryStore } from "./libraryStore";
+import type { FaceRecord, RelationType } from "./faceRecord";
 
-// Relationship types for categorizing faces
-export type RelationType =
-  "Family" | "Friend" | "Doctor" | "Colleague" | "Stranger" | "Acquaintance";
+export { RELATION_OPTIONS, type FaceRecord, type RelationType } from "./faceRecord";
 
-export const RELATION_OPTIONS: RelationType[] = [
-  "Family",
-  "Friend",
-  "Doctor",
-  "Colleague",
-  "Stranger",
-  "Acquaintance",
-];
+/** "Last seen" is written to the database at most this often per person. */
+const LAST_SEEN_WRITE_INTERVAL_MS = 60_000;
+const lastSeenWrittenAt = new Map<string, number>();
 
-// Face record interface with relationships and temporal data
-export interface FaceRecord {
-  id?: number;
-  name: string;
-  relation: RelationType;
-  lastSeen: Date;
-  descriptor?: Float32Array;
-  createdAt: Date;
-  isSample?: boolean;
-}
-
-// Database class extending Dexie
-class NeuroMemoryDatabase extends Dexie {
-  faces!: EntityTable<FaceRecord, "id">;
-  memories!: EntityTable<ConversationMemory, "id">;
-
-  constructor() {
-    super("NeuroMemory");
-
-    // Version 1: Original schema
-    this.version(1).stores({
-      faces: "++id, name, descriptor, createdAt",
-    });
-
-    // Version 2: Add relation and lastSeen fields
-    this.version(2)
-      .stores({
-        faces: "++id, name, relation, lastSeen, descriptor",
-      })
-      .upgrade((tx) => {
-        return tx
-          .table("faces")
-          .toCollection()
-          .modify((face) => {
-            if (!face.relation) {
-              face.relation = "Acquaintance";
-            }
-            if (!face.lastSeen) {
-              face.lastSeen = face.createdAt || new Date();
-            }
-          });
-      });
-
-    // Preserve existing face IDs: memories reference the same people, including legacy faces.
-    // Descriptors are binary data, not lookup keys, so no descriptor index is needed.
-    this.version(3).stores({
-      faces: "++id, name, relation, lastSeen",
-      memories: "++id, personId, occurredAt, [personId+occurredAt]",
-    });
-  }
-}
-
-// Singleton database instance
-export const db = new NeuroMemoryDatabase();
-
-// Helper functions for face operations
 export const faceDB = {
-  // Add a new face to the database with relationship
+  /** Add a new person with a face. Returns the new row's id. */
   async addFace(
     name: string,
     descriptor: Float32Array,
     relation: RelationType = "Acquaintance",
-  ): Promise<number> {
+  ): Promise<string> {
+    await libraryStore.ready();
     const now = new Date();
-    // Store descriptor as plain array for reliable IndexedDB serialization
-    return await db.faces.add({
-      name,
-      relation,
-      descriptor: descriptor as Float32Array,
-      lastSeen: now,
-      createdAt: now,
-    });
+    const row = await dbCall(
+      supabase
+        .from("people")
+        .insert(personToInsert({ name, relation, descriptor, lastSeen: now, createdAt: now }))
+        .select()
+        .single(),
+    );
+    libraryStore.putPeople([personFromRow(row)]);
+    return row.id;
   },
 
-  async enrollFace(
-    personId: number,
-    descriptor: Float32Array,
-  ): Promise<number> {
-    return db.transaction("rw", db.faces, async () => {
-      const person = await db.faces.get(personId);
-      if (!person || person.isSample)
-        throw new Error("Choose a real person from your memory space.");
-      if (descriptor.length !== 128 || !descriptor.every(Number.isFinite))
-        throw new Error("Invalid face descriptor.");
-      await db.faces.update(personId, { descriptor, lastSeen: new Date() });
-      return personId;
-    });
+  /** Save a face onto a person who already exists (never onto a sample person). */
+  async enrollFace(personId: string, descriptor: Float32Array): Promise<string> {
+    const { people } = await libraryStore.ready();
+    const person = people.find((candidate) => candidate.id === personId);
+    if (!person || person.isSample)
+      throw new Error("Choose a real person from your memory space.");
+    const changes = personToUpdate({ descriptor, lastSeen: new Date() });
+    // is_sample is checked again by the database, in case this tab's copy is out of date
+    const rows = await dbCall(
+      supabase.from("people").update(changes).eq("id", personId).eq("is_sample", false).select(),
+    );
+    if (!rows?.length) throw new Error("Choose a real person from your memory space.");
+    libraryStore.putPeople(rows.map(personFromRow));
+    return personId;
   },
 
-  // Get all stored faces
+  /** The people in memory right now. Never touches the network: this is what face matching reads. */
+  cachedFaces: (): FaceRecord[] => libraryStore.getSnapshot().people,
+
+  /** Call `listener` whenever the people in memory change. Returns the function that stops it. */
+  onChange: (listener: () => void): (() => void) => libraryStore.subscribe(listener),
+
+  /** Every saved person, once the library has loaded. */
   async getAllFaces(): Promise<FaceRecord[]> {
-    return await db.faces.toArray();
+    return (await libraryStore.ready()).people;
   },
 
-  // Delete a face by ID
-  async deleteFace(id: number): Promise<void> {
-    await db.transaction("rw", db.faces, db.memories, async () => {
-      await db.memories.where("personId").equals(id).delete();
-      await db.faces.delete(id);
-    });
+  /** Delete a person. The database deletes their notes with them (on delete cascade). */
+  async deleteFace(id: string): Promise<void> {
+    await libraryStore.ready();
+    await dbCall(supabase.from("people").delete().eq("id", id));
+    lastSeenWrittenAt.delete(id);
+    libraryStore.dropPeople([id]);
   },
 
-  // Update a face name
-  async updateFaceName(id: number, name: string): Promise<void> {
-    await db.faces.update(id, { name });
+  /**
+   * Note that a person was just seen. The copy in memory changes at once; the database is
+   * written at most once a minute per person. Called from the camera loop, which does not wait.
+   */
+  async updateLastSeen(id: string): Promise<void> {
+    const now = new Date();
+    libraryStore.patchPersonLocally(id, { lastSeen: now });
+    const writtenAt = lastSeenWrittenAt.get(id);
+    if (writtenAt !== undefined && now.getTime() - writtenAt < LAST_SEEN_WRITE_INTERVAL_MS) return;
+    lastSeenWrittenAt.set(id, now.getTime());
+    try {
+      await dbCall(supabase.from("people").update(personToUpdate({ lastSeen: now })).eq("id", id));
+    } catch (error) {
+      // Let the next sighting try again instead of waiting out the interval
+      lastSeenWrittenAt.delete(id);
+      throw error;
+    }
   },
 
-  // Update a face relation
-  async updateFaceRelation(id: number, relation: RelationType): Promise<void> {
-    await db.faces.update(id, { relation });
-  },
-
-  // Update lastSeen timestamp
-  async updateLastSeen(id: number): Promise<void> {
-    await db.faces.update(id, { lastSeen: new Date() });
-  },
-
-  // Update descriptor AND lastSeen — used for adaptive descriptor blending
-  async updateFaceDescriptorAndLastSeen(
-    id: number,
-    descriptor: Float32Array,
-  ): Promise<void> {
-    await db.faces.update(id, {
-      descriptor: descriptor as Float32Array,
-      lastSeen: new Date(),
-    });
-  },
-
-  // Clear all faces
+  /** Forget every saved face (the 128 numbers) without deleting the people or their notes. */
   async clearAllFaces(): Promise<void> {
-    // Forget biometric enrollment without silently deleting a person's conversation notes.
-    await db.faces.toCollection().modify((face) => {
-      delete face.descriptor;
-    });
+    const { userId, people } = await libraryStore.ready();
+    await dbCall(
+      supabase.from("people").update({ descriptor: null }).eq("user_id", userId).not("descriptor", "is", null),
+    );
+    libraryStore.putPeople(
+      people.filter((person) => person.descriptor).map(({ descriptor: _forgotten, ...person }) => person),
+    );
   },
 
-  // Get face count
+  /** How many people have a face saved. */
   async getFaceCount(): Promise<number> {
-    return (await db.faces.toArray()).filter((face) => !!face.descriptor)
-      .length;
+    return (await libraryStore.ready()).people.filter((person) => !!person.descriptor).length;
   },
 };

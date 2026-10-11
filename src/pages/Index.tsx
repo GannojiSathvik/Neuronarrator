@@ -10,6 +10,7 @@ import { FaceRecognitionOverlay } from "@/components/FaceRecognitionOverlay";
 import { HudOverlay } from "@/components/hud/HudOverlay";
 import { ControlBar } from "@/components/hud/ControlBar";
 import { useFaceTracker } from "@/hooks/useFaceTracker";
+import { useFaceBindings } from "@/hooks/useFaceBindings";
 import { useScreenSize } from "@/hooks/useScreenSize";
 import { useDemoEvents, type DemoNotice } from "@/hooks/useDemoEvents";
 import { useNeuroVoice, unlockAudioForMobile } from "@/hooks/useNeuroVoice";
@@ -19,7 +20,7 @@ import { useHazardSound } from "@/hooks/useHazardSound";
 import { useFinderSound } from "@/hooks/useFinderSound";
 import { useFaceRecognition } from "@/hooks/useFaceRecognition";
 import { useVoiceCommand } from "@/hooks/useVoiceCommand";
-import { useVoiceControl, type CommandMode } from "@/hooks/useVoiceControl";
+import { useVoiceControl, type CommandMode, type FeedbackKind } from "@/hooks/useVoiceControl";
 import { HapticBrailleIndicator } from "@/components/HapticBrailleIndicator";
 import { PushToTalkOverlay } from "@/components/PushToTalkOverlay";
 import { analyzeImage as analyzeImageService, type VisionMode, type KnownFaceInfo, type VisionResponse } from "@/services/vision";
@@ -37,14 +38,18 @@ import { DEMO_CAPTIONS, readDemoMode, writeDemoMode } from "@/lib/demoSchedule";
 import { shouldSpeakMemory } from "@/lib/memoryRepeat";
 import { joinReminders, pickReminderPeople, toKnownFaces, unknownFaceCaption, unknownFacePrompt } from "@/lib/multiFace";
 
+// Said instead of "cleared" when the database could not be changed, so nobody is told a face was
+// forgotten while it is still saved.
+const FACES_NOT_CLEARED = "The saved faces could not be cleared. Check your connection and try again.";
+
 type AnalysisState = "idle" | "analyzing" | "success" | "warning" | "error";
 
 const Index = () => {
   const [params, setParams] = useSearchParams();
-  const { people, memories } = useMemoryLibrary();
+  const { people, memories, error: libraryError, warning: libraryWarning } = useMemoryLibrary();
   // Short-term memory of the last few minutes, used to answer spoken questions
   const workingMemory = useWorkingMemory();
-  const enrollmentPerson = people.find(person => person.id === Number(params.get('person')) && !person.isSample);
+  const enrollmentPerson = people.find(person => person.id === params.get('person') && !person.isSample);
   const [requestedName, setRequestedName] = useState('');
   // Only the visible Add button links a face to the ?person= profile. A voice "remember X" or a
   // second stranger must never overwrite that person's saved face.
@@ -115,7 +120,7 @@ const Index = () => {
   const quietUntilRef = useRef(0);
   // Familiar faces whose latest memory note was already spoken: person id → last seen. A person
   // gone for PERSON_ABSENCE_RESET_MS counts as a new appearance and is reminded again.
-  const announcedPeopleRef = useRef(new Map<number, number>());
+  const announcedPeopleRef = useRef(new Map<string, number>());
   const PERSON_ABSENCE_RESET_MS = 60_000;
 
   const { speak, stop, isSpeaking, isBusy } = useNeuroVoice();
@@ -128,6 +133,9 @@ const Index = () => {
   // speech helpers exist); both voice hooks reach it through this stable callback.
   const askQuestionRef = useRef<(question: string) => void>(() => {});
   const askQuestionStable = useCallback((question: string) => askQuestionRef.current(question), []);
+  // Push-to-talk's spoken echo, likewise defined further down (it needs the capture helpers)
+  const voiceFeedbackRef = useRef<(text: string, kind: FeedbackKind) => void>(() => {});
+  const voiceFeedbackStable = useCallback((text: string, kind: FeedbackKind) => voiceFeedbackRef.current(text, kind), []);
 
   // Voice control for mode switching (push-to-talk)
   const {
@@ -140,7 +148,7 @@ const Index = () => {
     stopListening: stopVoiceControl,
     setCommandMode,
     setTargetItem,
-  } = useVoiceControl({ onQuestion: askQuestionStable });
+  } = useVoiceControl({ onQuestion: askQuestionStable, speak: voiceFeedbackStable });
   // After release, push-to-talk can take a few seconds to transcribe on the server. Don't start
   // a capture or narrate over it; the command decides what happens next.
   const transcribingRef = useRef(false);
@@ -177,14 +185,20 @@ const Index = () => {
   const trackerEnabled = isAutoCapturing && isModelsLoaded && mode === "general" && !demoMode;
   const trackedFaces = useFaceTracker(getVideoElement, trackerEnabled, isTrackerPaused);
   const screen = useScreenSize();
-  // When the tracker has been running a moment and sees nobody, a capture can skip the slow full
-  // recognition step and send the photo straight away.
+  // Recognition is told how many faces the tracker sees, so one it missed is looked for again.
   const trackedFacesRef = useRef(trackedFaces);
   trackedFacesRef.current = trackedFaces;
-  const trackerSinceRef = useRef(0);
-  useEffect(() => {
-    trackerSinceRef.current = trackerEnabled ? Date.now() : 0;
-  }, [trackerEnabled]);
+  // A name stays with the tracked face it was recognised on (see useFaceBindings). Someone who
+  // appears between captures is recognised quietly, so their tag doesn't wait for a Describe.
+  const identifyNewFaces = useCallback(() => {
+    // A capture runs its own recognition; the Add dialog is saving the cached stranger
+    if (isAnalyzingRef.current || modalOpenRef.current) return false;
+    const video = cameraRef.current?.getVideoElement();
+    if (!video || video.readyState < 2) return false;
+    void detectAndMatchAll(video, trackedFacesRef.current.length);
+    return true;
+  }, [detectAndMatchAll]);
+  const faceBindings = useFaceBindings(trackedFaces, lastMatches, identifyNewFaces);
 
   // Every face match (known or not) goes into working memory; known faces are logged as sightings
   // Every face in view goes into working memory (and saves a sighting), not just the most prominent
@@ -241,6 +255,20 @@ const Index = () => {
   const requestCaptureRef = useRef(requestCapture);
   requestCaptureRef.current = requestCapture;
 
+  // Push-to-talk's echo ("Finder, keys.", "I heard: …") goes through speak() like every other
+  // line, on the browser's voice so it starts at once. It used to go straight to speechSynthesis,
+  // where it could sound at the same time as the server voice. What was asked for follows it.
+  voiceFeedbackRef.current = (text, kind) => {
+    const capturesBefore = captureCountRef.current;
+    speak(text, 6, {
+      engine: "browser",
+      onEnd: () => {
+        if (autoDescribeRef.current) onSpeechEnd();
+        else if (kind === "command" && captureCountRef.current === capturesBefore) requestCaptureRef.current();
+      },
+    });
+  };
+
   // A mode or finder-target change makes any in-flight capture stale: its result was asked
   // for in the old mode and would talk over the mode confirmation. Abandon it, the same way
   // the watchdog does, so the next capture starts in the new mode.
@@ -256,7 +284,8 @@ const Index = () => {
     lastSpokenRef.current = null;
     if (!autoDescribeRef.current) {
       // Without auto-describe a mode switch is itself a request: describe once in the new mode.
-      // Push-to-talk confirms with browser speech the loop can't see, so wait for it to finish.
+      // Push-to-talk's echo asks for the capture itself when it ends; this timer covers a switch
+      // whose echo was cut short or never spoken.
       // A hands-free switch already asks once its spoken confirmation ends; don't ask twice.
       const capturesBefore = captureCountRef.current;
       const timer = window.setTimeout(() => {
@@ -308,8 +337,8 @@ const Index = () => {
       speak("Say neuro forget all again within 5 seconds to delete every saved face.", 5, {});
       return;
     }
-    clearAllFaces();
-    speak("All faces cleared from memory.", 5, {});
+    clearAllFaces().then(cleared =>
+      speak(cleared ? "All faces cleared from memory." : FACES_NOT_CLEARED, 5, {}));
   }, [clearAllFaces, speak]);
 
   // Handle mode switching from always-on voice command
@@ -428,7 +457,7 @@ const Index = () => {
     setTextContent("");
     speak("Let me look.", 6, {});
     // If faces were just recognised, tell the AI who they are so "who is this?" can be answered
-    const knownFaces: KnownFaceInfo[] = toKnownFaces(lastMatches);
+    const knownFaces: KnownFaceInfo[] = toKnownFaces(lastMatches, cameraRef.current?.getVideoElement()?.videoWidth);
     // Memory for the answer: the last few minutes, and saved notes about anyone named in the
     // question, in view, or seen recently. Read before this question is itself recorded.
     const recentContext = workingMemory.summary();
@@ -488,18 +517,18 @@ const Index = () => {
       let knownFaces: KnownFaceInfo[] = [];
       let unknownCount = 0;
       // Recognised people in view, most prominent first: id → name
-      const seenPeople = new Map<number, string>();
-      const trackerSeesNobody =
-        trackerSinceRef.current > 0 && Date.now() - trackerSinceRef.current > 1500 && trackedFacesRef.current.length === 0;
-      if (isModelsLoaded && mode === "general" && !trackerSeesNobody) {
+      const seenPeople = new Map<string, string>();
+      // Always run recognition here: the tracker's lighter detector misses small faces, so
+      // "the tracker sees nobody" is not proof that nobody is there.
+      if (isModelsLoaded && mode === "general") {
         const video = cameraRef.current?.getVideoElement();
         if (video && video.readyState >= 2) {
           try {
             const faceTimeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000));
-            const matches = await Promise.race([detectAndMatchAll(video), faceTimeout]);
+            const matches = await Promise.race([detectAndMatchAll(video, trackedFacesRef.current.length), faceTimeout]);
             if (isStale()) return;
             if (matches) {
-              knownFaces = toKnownFaces(matches);
+              knownFaces = toKnownFaces(matches, video.videoWidth);
               unknownCount = matches.filter(match => !match.known).length;
               for (const match of matches) {
                 if (match.known && match.id !== undefined) seenPeople.set(match.id, match.name);
@@ -573,7 +602,7 @@ const Index = () => {
       });
       const { lookup: reminderIds, refresh } = pickReminderPeople([...seenPeople.keys()], announcedPeopleRef.current);
       refresh.forEach(id => announcedPeopleRef.current.set(id, seenAt));
-      const reminderLookup: Promise<{ id: number; name: string; sentence: string }[]> | null = reminderIds.length
+      const reminderLookup: Promise<{ id: string; name: string; sentence: string }[]> | null = reminderIds.length
         ? Promise.all(reminderIds.map(id => memoryRepository.latestMemory(id)
             .then(memory => (memory ? lastTimeSentence(memory.body) : ""))
             .catch(() => "")
@@ -834,8 +863,8 @@ const Index = () => {
   };
 
   const handleClearFaces = async () => {
-    await clearAllFaces();
-    speak("All faces cleared from memory", 5, {});
+    const cleared = await clearAllFaces();
+    speak(cleared ? "All faces cleared from memory" : FACES_NOT_CLEARED, 5, {});
   };
 
   // Push-to-talk handlers
@@ -929,13 +958,14 @@ const Index = () => {
 
   // One view-model for the HUD, from the demo timeline or from real data (see src/lib/hudState).
   // Each recognised person's latest note (memories are newest first)
-  const latestMemoryOf = (personId: number | undefined) =>
+  const latestMemoryOf = (personId: string | undefined) =>
     personId === undefined ? undefined : memories.find(memory => memory.personId === personId);
   const captionVisible = analysisState === "success" || analysisState === "warning" || analysisState === "error";
   const hud: HudState = demoActive
     ? buildHudFromDemo(demo, screen)
     : buildHudFromReal({
         trackedFaces,
+        bindings: faceBindings,
         mirrored: cameraRef.current?.isMirrored() ?? false,
         matches: isModelsLoaded
           ? lastMatches.map(match => {
@@ -997,6 +1027,18 @@ const Index = () => {
         {getStatusText()}
       </p>
 
+      {/* Database trouble never stops the camera: it is only reported here (and spoken once) */}
+      <p
+        role="status"
+        className={libraryError || libraryWarning
+          ? "pointer-events-none fixed left-1/2 top-2 z-50 w-max max-w-[90vw] -translate-x-1/2 rounded-lg bg-black/85 px-3 py-2 text-center text-sm text-white"
+          : "sr-only"}
+      >
+        {libraryError
+          ? `Saved people and notes could not be loaded, so faces will not be named. ${libraryError}`
+          : libraryWarning}
+      </p>
+
       {/* Push-to-Talk Overlay — full screen touch target */}
       <PushToTalkOverlay
         isListening={isVoiceControlListening}
@@ -1037,7 +1079,7 @@ const Index = () => {
         intro={!isAutoCapturing && (
           <div className="pointer-events-auto mx-auto w-full max-w-xl rounded-2xl border border-white/15 bg-black/80 p-5 text-center">
             <p className="text-lg font-medium mb-2">{enrollmentPerson ? `Connect a face to ${enrollmentPerson.name}` : 'Live vision & familiar faces'}</p>
-            <p className="text-sm text-white/70">Starting sends camera frames to the vision service and enables browser voice commands. Saved conversation notes stay on this device.</p>
+            <p className="text-sm text-white/70">Starting sends camera frames to the vision service and enables browser voice commands. Saved people and notes are kept in your account.</p>
             {demoMode && <p className="mt-2 text-sm text-sky-200">Demo mode is on: the people, captions and hazards are simulated and no frames are sent.</p>}
             {enrollmentPerson && <p className="mt-2 text-sm text-green-200">Have them face the camera, then choose Add to confirm and save.</p>}
             <p className="mt-2 text-xs text-white/50">Assistive prototype. Do not rely on it for navigation or hazard safety.</p>

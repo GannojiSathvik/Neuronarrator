@@ -14,7 +14,82 @@ export type Database = {
   }
   public: {
     Tables: {
-      [_ in never]: never
+      // Added by hand to match supabase/migrations/20261012000000_people_and_notes.sql.
+      // `supabase gen types` will regenerate the same shape once the migration is applied.
+      notes: {
+        Row: {
+          body: string
+          created_at: string
+          id: string
+          occurred_at: string
+          person_id: string
+          source: string
+          title: string
+          user_id: string
+        }
+        Insert: {
+          body?: string
+          created_at?: string
+          id?: string
+          occurred_at?: string
+          person_id: string
+          source?: string
+          title?: string
+          user_id?: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          id?: string
+          occurred_at?: string
+          person_id?: string
+          source?: string
+          title?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "notes_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "people"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      people: {
+        Row: {
+          created_at: string
+          descriptor: number[] | null
+          id: string
+          is_sample: boolean
+          last_seen: string | null
+          name: string
+          relation: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          descriptor?: number[] | null
+          id?: string
+          is_sample?: boolean
+          last_seen?: string | null
+          name: string
+          relation?: string
+          user_id?: string
+        }
+        Update: {
+          created_at?: string
+          descriptor?: number[] | null
+          id?: string
+          is_sample?: boolean
+          last_seen?: string | null
+          name?: string
+          relation?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never

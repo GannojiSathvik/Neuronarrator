@@ -16,8 +16,8 @@ import {
 } from "./memory";
 
 const note = (
-  id: number,
-  personId: number,
+  id: string,
+  personId: string,
   body: string,
   occurredAt = "2026-10-01",
 ): ConversationMemory => ({
@@ -32,43 +32,43 @@ const note = (
 
 describe("person-scoped recall", () => {
   const memories = [
-    note(1, 1, "Arjun brought coffee to the park.", "2026-10-01"),
-    note(2, 1, "We planned a weekend walk.", "2026-10-03"),
-    note(3, 2, "Meera likes coffee and coffee cake.", "2026-10-04"),
+    note("n1", "p1", "Arjun brought coffee to the park.", "2026-10-01"),
+    note("n2", "p1", "We planned a weekend walk.", "2026-10-03"),
+    note("n3", "p2", "Meera likes coffee and coffee cake.", "2026-10-04"),
   ];
   it("never retrieves another person’s matching notes", () => {
     expect(
-      searchMemories(memories, 1, "coffee").map((hit) => hit.memory.id),
-    ).toEqual([1]);
-    expect(searchMemories(memories, 1, "cake")).toEqual([]);
+      searchMemories(memories, "p1", "coffee").map((hit) => hit.memory.id),
+    ).toEqual(["n1"]);
+    expect(searchMemories(memories, "p1", "cake")).toEqual([]);
   });
   it("uses chronological order for an empty query", () => {
     expect(
-      searchMemories(memories, 1, "  ").map((hit) => hit.memory.id),
-    ).toEqual([2, 1]);
+      searchMemories(memories, "p1", "  ").map((hit) => hit.memory.id),
+    ).toEqual(["n2", "n1"]);
   });
   it("returns no invented result for missing topics or stopwords", () => {
-    expect(searchMemories(memories, 1, "passport")).toEqual([]);
-    expect(searchMemories(memories, 1, "what did we talk about")).toEqual([]);
-    expect(searchMemories(memories, 99, "coffee")).toEqual([]);
+    expect(searchMemories(memories, "p1", "passport")).toEqual([]);
+    expect(searchMemories(memories, "p1", "what did we talk about")).toEqual([]);
+    expect(searchMemories(memories, "p99", "coffee")).toEqual([]);
   });
   it("ranks a note matching both query topics above a partial match", () => {
     const hits = searchMemories(
       [
-        note(1, 1, "Coffee in the park"),
-        note(2, 1, "Coffee at home"),
-        note(3, 1, "A quiet afternoon"),
+        note("n1", "p1", "Coffee in the park"),
+        note("n2", "p1", "Coffee at home"),
+        note("n3", "p1", "A quiet afternoon"),
       ],
-      1,
+      "p1",
       "coffee park",
     );
-    expect(hits.map((hit) => hit.memory.id)).toEqual([1, 2]);
+    expect(hits.map((hit) => hit.memory.id)).toEqual(["n1", "n2"]);
     expect(hits[0].matchedTerms).toEqual(["coffee", "park"]);
   });
   it("handles punctuation and non-English words without losing accents", () => {
     expect(tokenize("The CAFÉ, café! नमस्ते")).toContain("café");
     expect(
-      searchMemories([note(1, 1, "Met at the café.")], 1, "CAFÉ!"),
+      searchMemories([note("n1", "p1", "Met at the café.")], "p1", "CAFÉ!"),
     ).toHaveLength(1);
   });
   it("does not modify the source text when producing a short reminder", () => {
@@ -132,22 +132,22 @@ describe("lastTimeSentence", () => {
 
 describe("notes for a spoken question", () => {
   const memories = [
-    { ...note(1, 1, "Arjun recommended The Alchemist and offered his copy.", "2026-09-01"), title: "Book" },
-    { ...note(2, 1, "We walked by the lake.", "2026-09-20"), title: "Walk" },
-    { ...note(3, 1, "Coffee at the park café.", "2026-10-01"), title: "Coffee" },
-    { ...note(4, 2, "Meera's book club meets on Friday.", "2026-10-02"), title: "Club" },
-    { ...note(5, 1, "Seen at 9:05 AM on 3 Oct 2026.", "2026-10-03"), title: "Seen", source: "sighting" as const },
+    { ...note("n1", "p1", "Arjun recommended The Alchemist and offered his copy.", "2026-09-01"), title: "Book" },
+    { ...note("n2", "p1", "We walked by the lake.", "2026-09-20"), title: "Walk" },
+    { ...note("n3", "p1", "Coffee at the park café.", "2026-10-01"), title: "Coffee" },
+    { ...note("n4", "p2", "Meera's book club meets on Friday.", "2026-10-02"), title: "Club" },
+    { ...note("n5", "p1", "Seen at 9:05 AM on 3 Oct 2026.", "2026-10-03"), title: "Seen", source: "sighting" as const },
   ];
 
   it("returns the person's BM25 matches, dated and in their own words", () => {
-    expect(selectPersonNotes(memories, 1, "what book did he recommend?")).toEqual([
+    expect(selectPersonNotes(memories, "p1", "what book did he recommend?")).toEqual([
       "1 Sept 2026 — Book: Arjun recommended The Alchemist and offered his copy.",
       "Last recorded sighting: Seen at 9:05 AM on 3 Oct 2026.",
     ]);
   });
 
   it("falls back to the newest two written notes when nothing matches", () => {
-    expect(selectPersonNotes(memories, 1, "what did we talk about?")).toEqual([
+    expect(selectPersonNotes(memories, "p1", "what did we talk about?")).toEqual([
       "1 Oct 2026 — Coffee: Coffee at the park café.",
       "20 Sept 2026 — Walk: We walked by the lake.",
       "Last recorded sighting: Seen at 9:05 AM on 3 Oct 2026.",
@@ -155,8 +155,8 @@ describe("notes for a spoken question", () => {
   });
 
   it("keeps at most three matches", () => {
-    const many = [1, 2, 3, 4, 5].map((id) => note(id, 1, `The book number ${id}.`));
-    expect(selectPersonNotes(many, 1, "book")).toHaveLength(3);
+    const many = [1, 2, 3, 4, 5].map((id) => note(`n${id}`, "p1", `The book number ${id}.`));
+    expect(selectPersonNotes(many, "p1", "book")).toHaveLength(3);
   });
 
   it("caps the total size, clipping the note that doesn't fit", () => {
@@ -173,19 +173,19 @@ describe("notes for a spoken question", () => {
 
   it("finds people named in the question", () => {
     const people = [
-      { id: 1, name: "Arjun Mehta" },
-      { id: 2, name: "Meera Rao" },
-      { id: 3, name: "Al" },
+      { id: "p1", name: "Arjun Mehta" },
+      { id: "p2", name: "Meera Rao" },
+      { id: "p3", name: "Al" },
     ];
-    expect(peopleNamedIn("What book did Arjun recommend?", people).map((p) => p.id)).toEqual([1]);
+    expect(peopleNamedIn("What book did Arjun recommend?", people).map((p) => p.id)).toEqual(["p1"]);
     expect(peopleNamedIn("Is it all right?", people)).toEqual([]);
   });
 });
 
 describe("sightings", () => {
   it("are kept out of the timeline", () => {
-    expect(isTimelineMemory(note(1, 1, "x"))).toBe(true);
-    expect(isTimelineMemory({ ...note(1, 1, "x"), source: "sighting" })).toBe(false);
+    expect(isTimelineMemory(note("n1", "p1", "x"))).toBe(true);
+    expect(isTimelineMemory({ ...note("n1", "p1", "x"), source: "sighting" })).toBe(false);
   });
 
   it("are logged at most once per interval", () => {

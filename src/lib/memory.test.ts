@@ -94,3 +94,9 @@ describe("person-scoped recall", () => {
     ).toThrow();
   });
 });
+
+it("distinguishes vowel marks and matches equivalent Unicode spellings", () => {
+  const notes = [note(1, 1, "केला"), note(2, 1, "काला")];
+  expect(searchMemories(notes, 1, "केला").map(hit => hit.memory.id)).toEqual([1]);
+  expect(tokenize("cafe\u0301")).toEqual(tokenize("café"));
+});

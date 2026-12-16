@@ -50,11 +50,12 @@ export function parseVisionResult(content: string, mode: string): VisionResult |
       parsed = true;
     }
   } catch {
-    if (mode === "finder") return null;
-    console.warn("JSON.parse failed, trying regex extraction");
+    return null;
   }
 
-  if (mode === "finder" && !parsed) return null;
+  // Treat broken structured output as a failed request. Guessing a default
+  // priority from the description alone can silence a hazard warning.
+  if (!parsed && (mode === "finder" || /[{}]/.test(content))) return null;
 
   // Fallback: extract description via regex if JSON parse failed
   if (!parsed || !result.description) {

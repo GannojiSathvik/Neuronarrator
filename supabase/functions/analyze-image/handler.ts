@@ -75,8 +75,9 @@ interface KnownFace {
   daysSinceLastSeen?: number;
 }
 
-// Per-model request timeout so a hung upstream can't stall the client's capture loop
-const MODEL_TIMEOUT_MS = 15000;
+// Leave two seconds of the client's 12s timeout for transport and parsing.
+const PROVIDER_BUDGET_MS = 10_000;
+const FALLBACK_RESERVE_MS = 3_500;
 
 // Groq rejects base64 images over 4 MB; fail fast with a clear error instead
 const MAX_IMAGE_BASE64_LENGTH = 4 * 1024 * 1024;
@@ -198,10 +199,13 @@ export async function analyzeImage(req: Request, getSecret: (name: string) => st
     let usedModel = "";
 
     const model = VISION_MODEL;
+    const LOVABLE_API_KEY = getSecret('LOVABLE_API_KEY');
+    const deadline = performance.now() + PROVIDER_BUDGET_MS;
+    const primaryTimeout = LOVABLE_API_KEY ? PROVIDER_BUDGET_MS - FALLBACK_RESERVE_MS : PROVIDER_BUDGET_MS;
     try {
       const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
-        signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
+        signal: AbortSignal.timeout(primaryTimeout),
         headers: {
           "Authorization": `Bearer ${GROQ_API_KEY}`,
           "Content-Type": "application/json",
@@ -246,13 +250,13 @@ export async function analyzeImage(req: Request, getSecret: (name: string) => st
 
     // ── Ultimate fallback: Lovable AI Gateway (Gemini) ──
     if (!response) {
-      const LOVABLE_API_KEY = getSecret('LOVABLE_API_KEY');
-      if (LOVABLE_API_KEY) {
+      const remaining = Math.floor(deadline - performance.now());
+      if (LOVABLE_API_KEY && remaining > 0) {
         console.log("All Groq models down, falling back to Lovable AI Gateway (Gemini)");
         try {
           const geminiRes = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
             method: "POST",
-            signal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
+            signal: AbortSignal.timeout(Math.min(remaining, FALLBACK_RESERVE_MS)),
             headers: {
               "Authorization": `Bearer ${LOVABLE_API_KEY}`,
               "Content-Type": "application/json",
@@ -310,7 +314,7 @@ export async function analyzeImage(req: Request, getSecret: (name: string) => st
     const result = parseVisionResult(content, mode);
     if (!result) {
       return new Response(
-        JSON.stringify({ error: "Invalid Finder response. Please try again." }),
+        JSON.stringify({ error: "Invalid vision response. Please try again." }),
         { status: 502, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }

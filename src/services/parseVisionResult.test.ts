@@ -25,3 +25,9 @@ it.each([
 it("keeps plain text fallback for general narration", () => {
   expect(parseVisionResult("A desk.", "general")?.description).toBe("A desk.");
 });
+
+it("rejects truncated JSON instead of downgrading a priority 9 warning", () => {
+  const content = JSON.stringify({ description: "Smoke ahead", hazards: ["smoke"], priority: 9 });
+  expect(parseVisionResult(content, "general")?.priority).toBe(9);
+  expect(parseVisionResult(content.slice(0, -1), "general")).toBeNull();
+});

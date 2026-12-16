@@ -36,6 +36,7 @@ export const LiveCamera = forwardRef<LiveCameraRef, LiveCameraProps>(({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
   const isCapturingRef = useRef(false);
+  const [completedFrames, setCompletedFrames] = useState(0);
   const lastCaptureRequestIdRef = useRef(0);
 
   useImperativeHandle(ref, () => ({
@@ -52,10 +53,12 @@ export const LiveCamera = forwardRef<LiveCameraRef, LiveCameraProps>(({
           await onCapture(screenshot);
         } finally {
           isCapturingRef.current = false;
+          // Recheck the latest request if the target changed during this frame.
+          if (smartLoopEnabled) setCompletedFrames(count => count + 1);
         }
       }
     }
-  }, [onCapture]);
+  }, [onCapture, smartLoopEnabled]);
  
   // Legacy interval mode
   useEffect(() => {
@@ -81,7 +84,7 @@ export const LiveCamera = forwardRef<LiveCameraRef, LiveCameraProps>(({
       lastCaptureRequestIdRef.current = captureRequestId;
       captureFrame();
     }
-  }, [isAutoCapturing, smartLoopEnabled, captureRequestId, captureFrame]);
+  }, [isAutoCapturing, smartLoopEnabled, captureRequestId, captureFrame, completedFrames]);
 
   useEffect(() => {
     if (!isAutoCapturing) lastCaptureRequestIdRef.current = 0;

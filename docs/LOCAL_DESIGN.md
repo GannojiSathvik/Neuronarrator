@@ -34,13 +34,22 @@ Site data belongs to a browser profile and origin. Clearing it can remove all sa
 
 - **How** traced the camera, memory and speech paths. This identified the hosted functions as the dependency behind the activation problem.
 - **Architect** compared replacing storage with changing where the handlers run. Sharing handlers keeps the local and hosted response formats aligned.
-- **Blast radius** checked every caller of the functions client. All three resolved to local routes during a development server check. HTTP tests used simulated provider responses. The real accounts still need verification.
+- **Blast radius** checked every caller of the functions client. All three resolved to local routes. Live checks used a synthetic image for Finder and synthesized audio for Sarvam transcription. Device testing remains open.
 - **Interrogate** reproduced two invalid Finder outcomes. An absent field became a miss and a malformed value became a match. [Regression tests](../src/services/parseVisionResult.test.ts) now cover both.
+
+## Regression checks from the project review
+
+| Reproduction | Verified behavior after the fix |
+| --- | --- |
+| Remove the closing brace from a priority 9 smoke alert | The handler returns HTTP 502 for retry. A complete alert keeps priority 9. |
+| Simulate a primary provider timeout with fallback configured | The fallback starts at 6.5 seconds and has up to 3.5 seconds. The client waits 12 seconds. |
+| Switch from keys to wallet while processing the first frame | The latest request runs when the earlier frame finishes. Stopping the camera discards queued work. |
+| Search for केला with a newer note containing काला | Search preserves vowel marks and returns only the requested word. |
 
 ## Next improvements in priority order
 
 1. **Verify a real voice loop.** With provider keys configured, run one Finder match, one miss and one recorded name. Record the time from capture to validated result and from result to first audio. Separate provider errors from browser permission errors. Keep raw images and names out of measurements.
-2. **Give retries a shared deadline.** The browser waits 12 seconds but a single backend attempt can wait 15 seconds. Budget all attempts within the client deadline and cancel abandoned requests. Test a stalled primary response followed by a successful fallback.
+2. **Cancel abandoned requests.** Propagate a stop or target change to the provider request. Measure how many discarded frames still consume provider time.
 3. **Protect local records.** Add user-controlled export, preview and transactional import. Test duplicate imports, restored person-to-note links and malformed backups. Make face descriptor inclusion an explicit choice.
 4. **Test accessibility on a device.** Navigate from a reminder to its source with a screen reader, switch people during speech and verify that stopping the camera releases the device. Browser speech and keyboard focus currently have automated coverage with simulated speech.
 5. **Measure startup cost.** The production build reports a Live Vision bundle over 1 MB before compression. Profile model loading and time to first usable frame before deciding where to split it.

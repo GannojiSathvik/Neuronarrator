@@ -22,7 +22,8 @@ const STOP_WORDS = new Set(
 
 /** Unicode word tokens, deliberately conservative: this is lexical retrieval, not embeddings. */
 export function tokenize(text: string): string[] {
-  return (text.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter(
+  const normalized = text.toLocaleLowerCase().normalize("NFC");
+  return (normalized.match(/[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu) ?? []).filter(
     (word) => !STOP_WORDS.has(word),
   );
 }

@@ -1,0 +1,192 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* NeuroNarrator Design System - Apple HIG Dark Pro Mode */
+
+@layer base {
+  :root {
+    --background: 0 0% 0%;
+    --foreground: 0 0% 100%;
+
+    --card: 0 0% 11%;
+    --card-foreground: 0 0% 100%;
+
+    --popover: 0 0% 11%;
+    --popover-foreground: 0 0% 100%;
+
+    --primary: 211 100% 52%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 0 0% 11%;
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 0 0% 15%;
+    --muted-foreground: 0 0% 60%;
+
+    --accent: 211 100% 52%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 0 0% 100% / 0.1;
+    --input: 0 0% 15%;
+    --ring: 211 100% 52%;
+
+    --radius: 1rem;
+
+    /* NeuroNarrator specific tokens */
+    --surface: 0 0% 11%;
+    --surface-elevated: 0 0% 15%;
+    --ios-blue: 211 100% 52%;
+    --ios-green: 142 71% 45%;
+     --ios-red: 0 100% 61%;
+    --ios-yellow: 45 100% 50%;
+    --ios-orange: 35 100% 50%;
+    --ios-purple: 280 68% 60%;
+    --glass-bg: 0 0% 0% / 0.7;
+    --glass-border: 0 0% 100% / 0.1;
+    --viewfinder-glow: 211 100% 52% / 0.3;
+   
+   /* Glow effects */
+   --shadow-glow-red: 0 0 20px hsl(0 100% 61% / 0.5);
+  }
+
+  .dark {
+    --background: 0 0% 0%;
+    --foreground: 0 0% 100%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+@layer components {
+  .glass-panel {
+    @apply bg-glass-bg backdrop-blur-xl border border-glass-border;
+  }
+
+  .super-ellipse {
+    @apply rounded-[32px];
+  }
+
+  .super-ellipse-sm {
+    @apply rounded-[24px];
+  }
+
+  .dynamic-island {
+    @apply bg-background rounded-full px-4 py-2 shadow-2xl;
+  }
+
+  .tactile-button {
+    @apply transition-transform duration-150 ease-out active:scale-95;
+  }
+
+  .viewfinder {
+    @apply super-ellipse border border-glass-border overflow-hidden;
+    background: linear-gradient(
+      135deg,
+      hsl(0 0% 0%) 0%,
+      hsl(0 0% 8%) 50%,
+      hsl(0 0% 0%) 100%
+    );
+  }
+
+  .viewfinder-active {
+    border-color: hsl(var(--ios-blue));
+    box-shadow: 
+      0 0 0 1px hsl(var(--ios-blue)),
+      0 0 40px hsl(var(--viewfinder-glow)),
+      inset 0 0 60px hsl(var(--viewfinder-glow));
+  }
+ 
+   .viewfinder-hazard {
+     border-color: hsl(var(--ios-red));
+     box-shadow: 
+       0 0 0 1px hsl(var(--ios-red)),
+       0 0 40px hsl(0 100% 61% / 0.3),
+       inset 0 0 60px hsl(0 100% 61% / 0.15);
+   }
+ 
+   .bounding-box {
+     @apply absolute border-2 border-ios-green rounded-lg;
+     animation: bounding-box-pulse 1s ease-in-out infinite;
+   }
+ 
+   .bounding-box-label {
+     @apply absolute -top-6 left-0 bg-ios-green text-background text-xs font-semibold px-2 py-0.5 rounded;
+   }
+
+  .pulse-ring {
+    animation: pulse-ring 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  }
+
+  .pulse-glow {
+    animation: pulse-glow 3s ease-in-out infinite;
+  }
+ 
+  .shadow-glow-red {
+    box-shadow: 0 0 20px hsl(var(--ios-red) / 0.5);
+  }
+ 
+  .shadow-glow-blue {
+    box-shadow: 0 0 20px hsl(var(--ios-blue) / 0.5);
+  }
+
+  .status-analyzing {
+    animation: status-blink 1.5s ease-in-out infinite;
+  }
+}
+
+@layer utilities {
+  @keyframes pulse-ring {
+    0%, 100% {
+      opacity: 0.4;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.05);
+    }
+  }
+
+  @keyframes pulse-glow {
+    0%, 100% {
+      opacity: 0.3;
+    }
+    50% {
+      opacity: 0.6;
+    }
+  }
+
+  @keyframes status-blink {
+    0%, 100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.5;
+    }
+  }
+ 
+   @keyframes bounding-box-pulse {
+     0%, 100% {
+       opacity: 1;
+       transform: scale(1);
+     }
+     50% {
+       opacity: 0.85;
+       transform: scale(1.01);
+     }
+   }
+}

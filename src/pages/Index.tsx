@@ -1,0 +1,653 @@
+import { useState, useCallback, useRef, useEffect } from "react";
+import { Link, useSearchParams } from 'react-router-dom';
+import { useMemoryLibrary } from '@/hooks/useMemoryLibrary';
+import { DynamicIsland } from "@/components/DynamicIsland";
+import { LiveCamera, type LiveCameraRef } from "@/components/LiveCamera";
+import { SettingsModal } from "@/components/SettingsModal";
+import { type RelationType } from "@/lib/faceDatabase";
+import { WarningBanner } from "@/components/WarningBanner";
+import { CaptionDisplay } from "@/components/CaptionDisplay";
+import { AddPersonModal } from "@/components/AddPersonModal";
+import { FaceRecognitionOverlay } from "@/components/FaceRecognitionOverlay";
+import { useNeuroVoice, unlockAudioForMobile } from "@/hooks/useNeuroVoice";
+import { useHaptics } from "@/hooks/useHaptics";
+import { useHapticBraille } from "@/hooks/useHapticBraille";
+import { useHazardSound } from "@/hooks/useHazardSound";
+import { useFinderSound } from "@/hooks/useFinderSound";
+import { useFaceRecognition } from "@/hooks/useFaceRecognition";
+import { useVoiceCommand } from "@/hooks/useVoiceCommand";
+import { useVoiceControl, type CommandMode } from "@/hooks/useVoiceControl";
+import { HapticBrailleIndicator } from "@/components/HapticBrailleIndicator";
+import { PushToTalkOverlay } from "@/components/PushToTalkOverlay";
+import { analyzeImage as analyzeImageService, type VisionMode, type KnownFaceInfo } from "@/services/vision";
+import { Settings, BookOpen } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+type AnalysisState = "idle" | "analyzing" | "success" | "warning" | "error";
+
+const Index = () => {
+  const [params] = useSearchParams();
+  const { people } = useMemoryLibrary("people");
+  const enrollmentPerson = people.find(person => person.id === Number(params.get('person')) && !person.isSample);
+  const [requestedName, setRequestedName] = useState('');
+  const [analysisState, setAnalysisState] = useState<AnalysisState>("idle");
+  const [isAutoCapturing, setIsAutoCapturing] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [addPersonOpen, setAddPersonOpen] = useState(false);
+  const [captionText, setCaptionText] = useState("");
+  const [textContent, setTextContent] = useState("");
+  const [priority, setPriority] = useState(0);
+  const [finderFound, setFinderFound] = useState<boolean | undefined>();
+  const [showWarning, setShowWarning] = useState(false);
+  const [captureRequestId, setCaptureRequestId] = useState(0);
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const isAnalyzingRef = useRef(false);
+  const isActiveRef = useRef(false);
+  const speechStartedAtRef = useRef<number>(0);
+  const watchdogTimerRef = useRef<number | null>(null);
+  const cameraRef = useRef<LiveCameraRef>(null);
+  const lastDescriptionRef = useRef<string>("");
+  const captureCountRef = useRef(0);
+  const analysisStartedAtRef = useRef<number>(0);
+  // Incremented per capture cycle; the watchdog/stopStream bump it to invalidate an in-flight analysis
+  const analysisCycleRef = useRef(0);
+  const brailleTimerRef = useRef<number | null>(null);
+  const stopStreamRef = useRef<() => void>(() => {});
+  const modalOpenRef = useRef(false);
+  modalOpenRef.current = addPersonOpen || settingsOpen;
+
+  // Unknown-face pause: suppress TTS for 5s so user can say "neuro remember [name]"
+  const unknownFacePauseUntilRef = useRef<number>(0);
+  const lastUnknownDescriptorRef = useRef<Float32Array | null>(null);
+  const UNKNOWN_FACE_PAUSE_MS = 5000;
+
+  const { speak, stop, isSpeaking, isBusy } = useNeuroVoice();
+  const { sosPattern } = useHaptics();
+  const { playHapticMessage, stopHaptic, isPlaying: isHapticPlaying, currentChar, currentDots } = useHapticBraille();
+  const { playHazardSound } = useHazardSound();
+  const { playFoundPing, playNotFoundThrum, playListeningChime } = useFinderSound();
+
+  // Voice control for mode switching (push-to-talk)
+  const {
+    isListening: isVoiceControlListening,
+    transcript: voiceTranscript,
+    commandMode,
+    targetItem,
+    startListening: startVoiceControl,
+    stopListening: stopVoiceControl,
+    setCommandMode,
+    setTargetItem,
+  } = useVoiceControl();
+
+  // Map commandMode to VisionMode
+  const mode: VisionMode = commandMode === "currency" ? "currency" 
+    : commandMode === "finder" ? "finder" 
+    : "general";
+
+  const {
+    isModelsLoaded,
+    isLoadingModels,
+    modelLoadError,
+    lastMatch,
+    lastUnknownDescriptor,
+    storedFacesCount,
+    detectAndMatch,
+    registerCurrentFace,
+    loadModels,
+    retryLoadModels,
+    clearAllFaces,
+    generateSpeechText
+  } = useFaceRecognition();
+
+  // Keep ref in sync so handleVoiceRemember doesn't need lastUnknownDescriptor as a dep
+  lastUnknownDescriptorRef.current = lastUnknownDescriptor;
+
+  // Load face recognition models lazily
+  const modelsLoadedOnce = useRef(false);
+  useEffect(() => {
+    if (isAutoCapturing && !modelsLoadedOnce.current) {
+      modelsLoadedOnce.current = true;
+      loadModels();
+    }
+  }, [isAutoCapturing, loadModels]);
+
+  // Voice registration opens the same review/consent step as the visible Add control.
+  const handleVoiceRemember = useCallback((name: string) => {
+    setRequestedName(name);
+    setAddPersonOpen(true);
+    stop();
+  }, [stop]);
+
+  const handleVoiceClear = useCallback(async () => {
+    try {
+      await clearAllFaces();
+      speak("All faces cleared from memory.", 5, {});
+    } catch {
+      speak("Could not clear faces. Please try again.", 5, {});
+    }
+  }, [clearAllFaces, speak]);
+
+  // Handle mode switching from always-on voice command
+  const handleModeSwitch = useCallback((newMode: "standard" | "currency" | "finder", item?: string) => {
+    console.log("[ModeSwitch] Hands-free mode switch:", newMode, item);
+    setCommandMode(newMode as CommandMode);
+    if (newMode === "finder" && item) {
+      setTargetItem(item);
+      speak(`Finder Mode. Looking for ${item}.`, 5, {});
+    } else if (newMode === "currency") {
+      speak("Currency Mode. Show me the notes.", 5, {});
+    } else {
+      speak("Standard Mode. Describing scene.", 5, {});
+    }
+    // Vibrate for confirmation
+    if ("vibrate" in navigator) {
+      try { navigator.vibrate([100, 50, 100]); } catch { /* vibration unsupported */ }
+    }
+  }, [setCommandMode, setTargetItem, speak]);
+
+  const handleVoiceStop = useCallback(() => {
+    stopStreamRef.current();
+    speak("Stopped. Tap anywhere to start again.", 5, {});
+  }, [speak]);
+
+  // Always-on voice command listener (active when scanning, paused during push-to-talk)
+  const { isListening: isVoiceListening, lastCommand, forceRestart: forceRestartVoice, pause: pauseVoiceCommand } = useVoiceCommand({
+    onRememberCommand: handleVoiceRemember,
+    onClearCommand: handleVoiceClear,
+    onStopCommand: handleVoiceStop,
+    onModeSwitch: handleModeSwitch,
+    enabled: isAutoCapturing && !isVoiceControlListening && !addPersonOpen && !settingsOpen,
+  });
+
+  // Kick the next capture
+  const triggerNextCapture = useCallback(() => {
+    speechStartedAtRef.current = 0;
+    if (isActiveRef.current && !modalOpenRef.current && !isBusy()) {
+      setTimeout(() => {
+        if (isActiveRef.current && !isAnalyzingRef.current) {
+          setCaptureRequestId(prev => prev + 1);
+        }
+      }, 300);
+    }
+  }, [isBusy]);
+
+  // Both voice controls update these values. Retire the previous request even
+  // when only the finder target changes, and restart with the new parameters.
+  const previousModeRef = useRef({ mode, targetItem });
+  useEffect(() => {
+    const previous = previousModeRef.current;
+    if (previous.mode === mode && previous.targetItem === targetItem) return;
+    previousModeRef.current = { mode, targetItem };
+    analysisCycleRef.current += 1;
+    isAnalyzingRef.current = false;
+    analysisStartedAtRef.current = 0;
+    unknownFacePauseUntilRef.current = 0;
+    lastDescriptionRef.current = "";
+    if (brailleTimerRef.current) window.clearTimeout(brailleTimerRef.current);
+    setAnalysisState("idle");
+    setCaptionText("");
+    setTextContent("");
+    setPriority(0);
+    setShowWarning(false);
+    setFinderFound(undefined);
+    triggerNextCapture();
+  }, [mode, targetItem, triggerNextCapture]);
+
+  const onSpeechEnd = useCallback(() => {
+    triggerNextCapture();
+  }, [triggerNextCapture]);
+
+  // Watchdog
+  useEffect(() => {
+    if (!isAutoCapturing) {
+      if (watchdogTimerRef.current) {
+        window.clearInterval(watchdogTimerRef.current);
+        watchdogTimerRef.current = null;
+      }
+      return;
+    }
+
+    watchdogTimerRef.current = window.setInterval(() => {
+      if (modalOpenRef.current) return;
+      if (isAnalyzingRef.current && analysisStartedAtRef.current > 0) {
+        const analysisDuration = Date.now() - analysisStartedAtRef.current;
+        if (analysisDuration > 15000) {
+          console.warn("Watchdog: analysis stuck for 15s+, force-resetting");
+          analysisCycleRef.current += 1; // the stuck cycle's late result/finally is now ignored
+          isAnalyzingRef.current = false;
+          analysisStartedAtRef.current = 0;
+          setCaptureRequestId(prev => prev + 1);
+          return;
+        }
+      }
+
+      if (isActiveRef.current && !isAnalyzingRef.current && !isBusy()) {
+        console.log("Watchdog: forcing next capture");
+        setCaptureRequestId(prev => prev + 1);
+      } else if (isActiveRef.current && isBusy() && speechStartedAtRef.current > 0) {
+        const elapsed = Date.now() - speechStartedAtRef.current;
+        if (elapsed > 12000) {
+          console.warn("Watchdog: speech stuck for 12s+, forcing stop & next capture");
+          stop();
+          speechStartedAtRef.current = 0;
+          setCaptureRequestId(prev => prev + 1);
+        }
+      }
+    }, 5000);
+
+    return () => {
+      if (watchdogTimerRef.current) {
+        window.clearInterval(watchdogTimerRef.current);
+        watchdogTimerRef.current = null;
+      }
+    };
+  }, [isAutoCapturing, isBusy, stop]);
+
+  const handleCapture = useCallback(async (base64: string): Promise<void> => {
+    if (isAnalyzingRef.current || modalOpenRef.current || !isActiveRef.current) return;
+    if (isBusy()) return;
+    isAnalyzingRef.current = true;
+    analysisStartedAtRef.current = Date.now();
+    captureCountRef.current += 1;
+    const cycle = ++analysisCycleRef.current;
+    const isStale = () => cycle !== analysisCycleRef.current || !isActiveRef.current || modalOpenRef.current;
+
+    setAnalysisState("analyzing");
+
+    try {
+      // Face detection (only for general mode)
+      let knownFaces: KnownFaceInfo[] = [];
+      let hasUnknownFace = false;
+      if (isModelsLoaded && mode === "general") {
+        const video = cameraRef.current?.getVideoElement();
+        if (video && video.readyState >= 2) {
+          try {
+            const faceTimeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 2000));
+            const match = await Promise.race([detectAndMatch(video), faceTimeout]);
+            if (isStale()) return;
+            if (match) {
+              if (match.known && match.context) {
+                knownFaces = [{
+                  name: match.context.name,
+                  relation: match.context.relation,
+                  daysSinceLastSeen: match.context.daysSinceLastSeen,
+                  isLongAbsence: match.context.isLongAbsence,
+                }];
+              } else if (!match.known) {
+                hasUnknownFace = true;
+              }
+            }
+          } catch (faceErr) {
+            console.warn("Face detection skipped:", faceErr);
+          }
+        }
+      }
+
+      // Unknown face pause (general mode only)
+      if (hasUnknownFace && mode === "general") {
+        const now = Date.now();
+        // Arm the pause once per unknown-face appearance. Re-arming on expiry (the old behaviour)
+        // meant the scene was never described while an unregistered face stayed in frame.
+        // The pause is reset to 0 once no unknown face is seen (below) or after a registration.
+        if (unknownFacePauseUntilRef.current === 0) {
+          unknownFacePauseUntilRef.current = now + UNKNOWN_FACE_PAUSE_MS;
+          console.log("[Loop] Unknown face detected — pausing TTS for 5s for voice registration");
+          stop();
+          forceRestartVoice();
+        }
+
+        if (now < unknownFacePauseUntilRef.current) {
+          setAnalysisState("success");
+          setCaptionText("Unknown face detected — say \"Neuro remember [name]\" to save");
+          isAnalyzingRef.current = false;
+          analysisStartedAtRef.current = 0;
+          setTimeout(() => {
+            if (isActiveRef.current && !isAnalyzingRef.current) {
+              setCaptureRequestId(prev => prev + 1);
+            }
+          }, 1500);
+          return;
+        }
+      } else if (mode === "general") {
+        unknownFacePauseUntilRef.current = 0;
+      }
+
+      if (import.meta.env.MISSING_LOCAL_VISION) {
+        setAnalysisState("idle");
+        setCaptionText("");
+        return;
+      }
+
+      // Send image to vision API with mode + targetItem
+      const result = await analyzeImageService(base64, mode, knownFaces, lastDescriptionRef.current, targetItem);
+      // Drop results that arrive after the stream stopped or the watchdog abandoned this cycle
+      if (isStale()) return;
+
+      setFinderFound(mode === "finder" ? result.found : undefined);
+      setPriority(result.priority);
+      setCaptionText(result.description);
+      setTextContent(result.text_content);
+      lastDescriptionRef.current = result.description;
+
+      // Handle finder mode feedback
+      if (mode === "finder") {
+        setAnalysisState("success");
+        setShowWarning(false);
+        if (result.found) {
+          playFoundPing();
+          // Also vibrate on found
+          if ("vibrate" in navigator) {
+            try { navigator.vibrate([200, 100, 200, 100, 200]); } catch { /* vibration unsupported */ }
+          }
+          speechStartedAtRef.current = Date.now();
+          speak(result.description, 8, { onEnd: onSpeechEnd });
+        } else {
+          playNotFoundThrum();
+          // Short delay then next capture — no speech for not-found to keep scanning fast
+          setAnalysisState("success");
+          isAnalyzingRef.current = false;
+          analysisStartedAtRef.current = 0;
+          setTimeout(() => {
+            if (isActiveRef.current && !isAnalyzingRef.current) {
+              setCaptureRequestId(prev => prev + 1);
+            }
+          }, 800);
+          return;
+        }
+      }
+      // Handle currency mode
+      else if (mode === "currency") {
+        setAnalysisState("success");
+        setShowWarning(false);
+        speechStartedAtRef.current = Date.now();
+        speak(result.description, 5, { onEnd: onSpeechEnd });
+      }
+      // Handle standard/general modes
+      else {
+        const speechText = result.text_content || result.description;
+
+        if (result.priority > 7) {
+          setAnalysisState("warning");
+          setShowWarning(true);
+          sosPattern();
+          playHazardSound(result.priority);
+          speechStartedAtRef.current = Date.now();
+          speak(`Warning! ${result.description}`, 10, { onEnd: onSpeechEnd });
+          // Braille the hazard name after the SOS pattern (~1.9s) — playHapticMessage calls
+          // vibrate(0), which would otherwise cancel the SOS vibration immediately.
+          const hazardWord = result.hazards[0] || result.description.split(" ").slice(0, 2).join(" ");
+          if (brailleTimerRef.current) window.clearTimeout(brailleTimerRef.current);
+          brailleTimerRef.current = window.setTimeout(() => {
+            brailleTimerRef.current = null;
+            if (isActiveRef.current) playHapticMessage(hazardWord);
+          }, 2000);
+        } else {
+          setAnalysisState("success");
+          setShowWarning(false);
+          playHazardSound(result.priority);
+          speechStartedAtRef.current = Date.now();
+          speak(speechText, 5, { onEnd: onSpeechEnd });
+        }
+      }
+    } catch (error) {
+      if (isStale()) return;
+      console.error("Analysis error:", error);
+      setFinderFound(undefined);
+      setAnalysisState("error");
+      const errorMsg = error instanceof Error ? error.message : "Unknown error";
+      setCaptionText(errorMsg);
+      setTextContent("");
+      speak("Hmm, something went wrong. Retrying.", 5, { onEnd: onSpeechEnd });
+    } finally {
+      // Only clear the in-flight flag if a newer cycle hasn't taken over
+      if (cycle === analysisCycleRef.current) {
+        isAnalyzingRef.current = false;
+        analysisStartedAtRef.current = 0;
+      }
+    }
+  }, [speak, stop, sosPattern, playHapticMessage, playHazardSound, playFoundPing, playNotFoundThrum, mode, targetItem, onSpeechEnd, isModelsLoaded, detectAndMatch, isBusy, forceRestartVoice]);
+
+  const startStream = useCallback(() => {
+    if (isAutoCapturing) return;
+    setCameraEnabled(true);
+    setIsAutoCapturing(true);
+    isActiveRef.current = true;
+    unknownFacePauseUntilRef.current = 0;
+
+    unlockAudioForMobile();
+
+    setTimeout(() => {
+      if (isActiveRef.current) {
+        // Always bump (never reset to 1): LiveCamera only captures when the id increases,
+        // so a hard-coded 1 stalls the loop after a stop/start until the watchdog fires.
+        setCaptureRequestId(prev => prev + 1);
+      }
+    }, 1500);
+  }, [isAutoCapturing]);
+
+  const stopStream = useCallback(() => {
+    setIsAutoCapturing(false);
+    setCameraEnabled(false); // unmount the webcam so the camera actually turns off
+    isActiveRef.current = false;
+    analysisCycleRef.current += 1; // invalidate any in-flight analysis
+    isAnalyzingRef.current = false;
+    if (brailleTimerRef.current) {
+      window.clearTimeout(brailleTimerRef.current);
+      brailleTimerRef.current = null;
+    }
+    captureCountRef.current = 0;
+    speechStartedAtRef.current = 0;
+    analysisStartedAtRef.current = 0;
+    unknownFacePauseUntilRef.current = 0;
+    setAnalysisState("idle");
+    setCaptionText("");
+    setTextContent("");
+    setPriority(0);
+    setShowWarning(false);
+    stop();
+    stopHaptic();
+  }, [stop, stopHaptic]);
+  stopStreamRef.current = stopStream;
+
+  // Clear the pending braille timer on unmount
+  useEffect(() => () => {
+    isActiveRef.current = false;
+    analysisCycleRef.current += 1;
+    if (brailleTimerRef.current) window.clearTimeout(brailleTimerRef.current);
+  }, []);
+
+  const toggleAutoCapture = useCallback(() => {
+    if (isAutoCapturing) {
+      stopStream();
+    } else {
+      startStream();
+    }
+  }, [isAutoCapturing, startStream, stopStream]);
+
+  const handleRegisterFace = async (name: string, relation: RelationType): Promise<boolean> => {
+    const success = await registerCurrentFace(name, relation, enrollmentPerson?.id, cameraRef.current?.getVideoElement() ?? undefined);
+    if (success) {
+      speak(`Face saved as ${name}, your ${relation.toLowerCase()}`, 5, {});
+    }
+    return success;
+  };
+
+  const handleClearFaces = handleVoiceClear;
+
+  // Push-to-talk handlers
+  const handleTouchStart = useCallback(() => {
+    if (!isAutoCapturing) return;
+    playListeningChime();
+    // Release the always-on recognizer first — browsers allow only one active recognition session
+    pauseVoiceCommand();
+    startVoiceControl();
+  }, [isAutoCapturing, playListeningChime, pauseVoiceCommand, startVoiceControl]);
+
+  const handleTouchEnd = useCallback(() => {
+    stopVoiceControl();
+  }, [stopVoiceControl]);
+
+  // Get mode-specific border color class
+  const getModeBorderClass = (): string => {
+    if (!isAutoCapturing) return "";
+    switch (commandMode) {
+      case "currency": return "ring-4 ring-ios-green/70 ring-inset";
+      case "finder": return "ring-4 ring-yellow-400/70 ring-inset animate-pulse";
+      case "standard": return "ring-4 ring-ios-blue/50 ring-inset";
+      default: return "";
+    }
+  };
+
+  const getStatusText = () => {
+    if (import.meta.env.MISSING_LOCAL_VISION) {
+      return isAutoCapturing ? "Camera only. AI descriptions are off." : "Tap to start the camera for face recognition.";
+    }
+    if (isVoiceControlListening) return `Listening... "${voiceTranscript || ""}"`;
+    if (analysisState === "analyzing") return "Processing...";
+    if (analysisState === "warning") return "⚠ Hazard detected";
+    if (analysisState === "error") return "Error — retrying";
+    if (isAutoCapturing) {
+      if (commandMode === "currency") return "💰 Currency Mode";
+      if (commandMode === "finder") return `🔍 Searching for: ${targetItem}`;
+      return "👁 Scanning";
+    }
+    return "Touch anywhere to start";
+  };
+
+  return (
+    <div className={cn("min-h-screen bg-background flex flex-col relative", getModeBorderClass())}>
+      {/* Live Camera Background */}
+      <LiveCamera
+        ref={cameraRef}
+        onCapture={handleCapture}
+        isAutoCapturing={isAutoCapturing}
+        isAnalyzing={analysisState === "analyzing"}
+        priority={priority}
+        smartLoopEnabled={true}
+        captureRequestId={captureRequestId}
+        cameraEnabled={cameraEnabled}
+      />
+
+      {/* Warning Banner */}
+      <WarningBanner isVisible={showWarning} />
+
+      {/* Face Recognition Overlay */}
+      <FaceRecognitionOverlay
+        isModelsLoaded={isModelsLoaded}
+        isLoadingModels={isLoadingModels}
+        modelLoadError={modelLoadError}
+        lastMatch={lastMatch}
+        hasUnknownFace={!!lastUnknownDescriptor}
+        storedFacesCount={storedFacesCount}
+        onAddPerson={() => { setRequestedName(''); setAddPersonOpen(true); stop(); }}
+        onClearFaces={handleClearFaces}
+        onRetryModels={retryLoadModels}
+        isVisible={isAutoCapturing || isLoadingModels || !!modelLoadError}
+        isVoiceListening={isVoiceListening}
+        lastVoiceCommand={lastCommand}
+      />
+
+      {/* Dynamic Island */}
+      <div className={`flex justify-center pt-4 pb-2 relative z-10 ${showWarning ? "mt-16" : ""}`}>
+        <DynamicIsland status={analysisState} priority={priority} commandMode={commandMode} />
+      </div>
+
+      <Link to="/" className="fixed bottom-5 left-4 z-30 flex items-center gap-2 rounded-full border border-white/20 bg-black/75 px-4 py-3 text-sm text-white"><BookOpen size={16} />Memory space</Link>
+      {!isAutoCapturing && <div className="fixed bottom-24 left-5 right-5 z-10 mx-auto max-w-xl rounded-2xl border border-white/15 bg-black/80 p-5 text-center">
+        <p className="text-lg font-medium mb-2">{enrollmentPerson ? `Connect a face to ${enrollmentPerson.name}` : 'Live vision & familiar faces'}</p>
+        <p className="text-sm text-white/80">
+          {import.meta.env.MISSING_LOCAL_VISION
+            ? "Face recognition runs locally. For AI descriptions, add GROQ_API_KEY to .env.local and restart the server."
+            : "Starting sends camera frames to the vision service and enables browser voice commands. Saved conversation notes stay on this device."}
+        </p>
+        {import.meta.env.MISSING_LOCAL_SPEECH && (
+          <p className="mt-2 text-sm text-white/80">Using browser speech. Add SARVAM_API_KEY to .env.local and restart for Sarvam speech and transcription.</p>
+        )}
+        {enrollmentPerson && <p className="mt-2 text-sm text-green-200">Have them face the camera, then choose Add to confirm and save.</p>}
+        <p className="mt-2 text-xs text-white/50">Assistive prototype. Do not rely on it for navigation or hazard safety.</p>
+      </div>}
+
+      {/* Settings button — small, top-right corner */}
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          setSettingsOpen(true);
+        }}
+        className="fixed top-4 right-16 z-30 w-10 h-10 rounded-full bg-surface/60 backdrop-blur-xl border border-glass-border flex items-center justify-center"
+        aria-label="Settings"
+      >
+        <Settings className="w-5 h-5 text-muted-foreground" />
+      </button>
+
+      {enrollmentPerson && isAutoCapturing && <button
+        className="fixed bottom-24 right-4 z-40 rounded-2xl border border-white/30 bg-black/75 px-5 py-3 text-white backdrop-blur-md disabled:opacity-50"
+        disabled={!isModelsLoaded}
+        onClick={() => { setAddPersonOpen(true); stop(); }}
+      >{isModelsLoaded ? `Capture face for ${enrollmentPerson.name}` : 'Loading face recognition…'}</button>}
+
+      {/* Status text (+ Stop button while scanning; z-30 keeps it above the push-to-talk overlay) */}
+      <div className={cn("flex justify-center items-center gap-2 px-4 pt-2 relative", isAutoCapturing ? "z-30" : "z-10")}>
+        <div className="glass-panel super-ellipse-sm px-4 py-2">
+          <p className="text-sm text-muted-foreground text-center tracking-tight" role="status" aria-live="polite">
+            {getStatusText()}
+          </p>
+        </div>
+        {isAutoCapturing && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              stopStream();
+            }}
+            className="glass-panel super-ellipse-sm px-4 py-2 text-sm font-semibold text-ios-red"
+            aria-label="Stop scanning"
+          >
+            Stop
+          </button>
+        )}
+      </div>
+
+      {/* Push-to-Talk Overlay — full screen touch target */}
+      <PushToTalkOverlay
+        isListening={isVoiceControlListening}
+        isActive={isAutoCapturing}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        onStartStream={toggleAutoCapture}
+        transcript={voiceTranscript}
+        commandMode={commandMode}
+      />
+
+      {/* Caption Display */}
+      <CaptionDisplay
+        found={finderFound}
+        text={captionText}
+        textContent={textContent}
+        isVisible={analysisState === "success" || analysisState === "warning" || analysisState === "error"}
+        priority={priority}
+        mode={mode}
+      />
+
+      {/* Haptic Braille Indicator */}
+      <HapticBrailleIndicator
+        isPlaying={isHapticPlaying}
+        currentChar={currentChar}
+        currentDots={currentDots}
+      />
+
+      {/* Settings Modal */}
+      <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      {/* Add Person Modal */}
+      <AddPersonModal
+        isOpen={addPersonOpen}
+        onClose={() => setAddPersonOpen(false)}
+        onSave={handleRegisterFace}
+        initialName={enrollmentPerson?.name ?? requestedName}
+        initialRelation={enrollmentPerson?.relation ?? 'Acquaintance'}
+        existingPerson={!!enrollmentPerson}
+      />
+    </div>
+  );
+};
+
+export default Index;

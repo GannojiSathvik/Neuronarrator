@@ -84,3 +84,45 @@ it('keeps camera access without requesting vision when the local key is missing'
   expect(probe.analyze).not.toHaveBeenCalled();
   expect(probe.speak).not.toHaveBeenCalled();
 });
+
+it.each(['stop', 'target', 'unmount', 'hidden'])('aborts active vision work on %s', async (event) => {
+  const view = mount();
+  act(() => probe.overlay.onStartStream());
+  let finish!: () => void;
+  probe.analyze.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  let pending: void | Promise<void>;
+  act(() => { pending = probe.camera.onCapture('frame'); });
+  const signal = probe.analyze.mock.calls[0][5];
+  act(() => {
+    if (event === 'stop') probe.overlay.onStartStream();
+    if (event === 'target') probe.commands.onModeSwitch('finder', 'keys');
+    if (event === 'unmount') view.unmount();
+    if (event === 'hidden') {
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      document.dispatchEvent(new Event('visibilitychange'));
+      visibility.mockRestore();
+    }
+  });
+  probe.speak.mockClear();
+  await act(async () => { finish(); await pending; });
+  expect(signal?.aborted).toBe(true);
+  expect(probe.speak).not.toHaveBeenCalled();
+  if (event === 'hidden') expect(probe.camera.cameraEnabled).toBe(false);
+});
+
+it('suppresses brief repeats but speaks again after 15 seconds and always repeats warnings', async () => {
+  mount();
+  act(() => probe.overlay.onStartStream());
+  const scan = async (priority: number) => {
+    probe.analyze.mockResolvedValueOnce({ description: 'A chair', text_content: '', hazards: [], priority });
+    await act(async () => { await probe.camera.onCapture('frame'); });
+  };
+  await scan(2);
+  await scan(2);
+  expect(probe.speak).toHaveBeenCalledTimes(1);
+  vi.setSystemTime(Date.now() + 15000);
+  await scan(2);
+  await scan(9);
+  await scan(9);
+  expect(probe.speak).toHaveBeenCalledTimes(4);
+});

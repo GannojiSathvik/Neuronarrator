@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import { functions } from "@/services/functions";
+import { applySpeechPreferences, readSpeechPreferences } from "@/lib/speechPreferences";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 
 interface SpeakOptions {
@@ -132,10 +133,11 @@ export const useNeuroVoice = () => {
 
     console.log("[TTS] Starting speak, gen:", thisGen, "text:", text.slice(0, 50));
 
+    const preferences = readSpeechPreferences();
     const speakInBrowser = () => {
       if (window.speechSynthesis) {
         const utterance = new SpeechSynthesisUtterance(text);
-        utterance.rate = options.rate ?? 1.0;
+        applySpeechPreferences(utterance, options.rate, preferences);
         utterance.pitch = options.pitch ?? 1.0;
         utterance.volume = 1.0;
 
@@ -163,7 +165,10 @@ export const useNeuroVoice = () => {
       }
     };
 
-    if (import.meta.env.MISSING_LOCAL_SPEECH) return speakInBrowser();
+    const customVoice = preferences.language !== "auto" || preferences.rate !== 1;
+    if (import.meta.env.MISSING_LOCAL_SPEECH || (customVoice && window.speechSynthesis)) {
+      return speakInBrowser();
+    }
 
     try {
       const { data, error } = await functions.invoke('text-to-speech', {

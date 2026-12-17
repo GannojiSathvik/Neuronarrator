@@ -8,6 +8,8 @@ NeuroNarrator uses your device camera, real-time AI vision, voice commands, and 
 
 ## Run locally without a Supabase account
 
+See the [interview change log](docs/INTERVIEW_LOG.md) for engineering decisions, regression checks and demo steps.
+
 Use Node.js 22 or newer. Run `npm ci` on a fresh checkout, then `npm run dev:local`. Open [Memory Space](http://localhost:8080/) or [Live Vision](http://localhost:8080/vision). Keep the same browser profile and address to access existing IndexedDB data. A hosted site's records live in a separate browser origin.
 
 People, notes, and reminders work without provider keys. Face matching runs in the browser and downloads model files on startup. For AI features, put these entries in the project root's ignored `.env.local` and restart the server.
@@ -19,7 +21,7 @@ SARVAM_API_KEY=
 
 Groq handles image descriptions. Sarvam handles recorded name transcription and synthesized vision speech. Without Sarvam, use typed names and browser speech where supported. Keep provider keys server-side. The local API accepts requests from this computer only. Provider calls still require network access and are subject to provider quotas.
 
-`npm run dev` and `npm run build` select the hosted Supabase functions. For hosted mode set both public Supabase variables listed in [.env.example](.env.example) before starting or building. Both modes share the same handler code. See the [design review and next steps](docs/LOCAL_DESIGN.md).
+`npm run dev` starts the local server. `npm run dev:hosted` and `npm run build` select the hosted Supabase functions. For hosted mode set both public Supabase variables listed in [.env.example](.env.example) before starting or building. Both modes share the same handler code. See the [design review and next steps](docs/LOCAL_DESIGN.md).
 
 ## ✨ Features
 
@@ -94,7 +96,7 @@ flowchart LR
 
 | Function | Purpose |
 |----------|---------|
-| `analyze-image` | Vision analysis via Groq Qwen 3.8 27B with optional Gemini fallback. Supports general, reader, currency, and finder system prompts. |
+| `analyze-image` | Vision analysis via Groq Qwen 3.8 27B. Supports general, reader, currency, and finder system prompts. |
 | `text-to-speech` | Converts description text to speech audio |
 | `speech-to-text` | Processes voice input for commands |
 
@@ -177,17 +179,7 @@ src/
     └── supabase/              # Hosted Supabase client
 
 supabase/functions/
-├── analyze-image/index.ts     # Vision AI — Groq Qwen 3.8 27B → Gemini fallback
+├── analyze-image/index.ts     # Vision AI — Groq Qwen 3.8 27B
 ├── text-to-speech/index.ts    # TTS backend
 └── speech-to-text/index.ts    # STT backend
 ```
-
----
-
-## 🌐 Live App
-
-**Published**: [neuronarrator.lovable.app](https://neuronarrator.lovable.app)
-
----
-
-

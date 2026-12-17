@@ -8,7 +8,7 @@ The client selects a transport at startup. With `npm run dev:local`, Vite routes
 
 | Action | Processing | Failure behavior |
 | --- | --- | --- |
-| Describe a frame or find keys | Groq Qwen 3.8 27B, with optional Gemini fallback through Lovable when configured | Without a local Groq key, the camera supports local face recognition. Invalid Finder answers trigger the retry path. |
+| Describe a frame or find keys | Groq Qwen 3.8 27B, with one bounded retry for timeouts and transient server failures | Without a local Groq key, the camera supports local face recognition. Invalid Finder answers trigger the retry path. |
 | Speak a vision result | Sarvam Bulbul v3 with Indian English settings | Browser speech when available |
 | Dictate a person's name in the enrollment form | Sarvam Saarika v2.5 | Manual entry |
 | Say a hands-free command | Browser speech recognition | Depends on browser support and microphone access |
@@ -42,15 +42,15 @@ Site data belongs to a browser profile and origin. Clearing it can remove all sa
 | Reproduction | Verified behavior after the fix |
 | --- | --- |
 | Remove the closing brace from a priority 9 smoke alert | The handler returns HTTP 502 for retry. A complete alert keeps priority 9. |
-| Simulate a primary provider timeout with fallback configured | The fallback starts at 6.5 seconds and has up to 3.5 seconds. The client waits 12 seconds. |
+| Simulate a provider timeout | The retry starts at 6.5 seconds and has up to 3.5 seconds. The client waits 12 seconds. |
 | Switch from keys to wallet while processing the first frame | The latest request runs when the earlier frame finishes. Stopping the camera discards queued work. |
 | Search for केला with a newer note containing काला | Search preserves vowel marks and returns only the requested word. |
 
 ## Next improvements in priority order
 
 1. **Verify a real voice loop.** With provider keys configured, run one Finder match, one miss and one recorded name. Record the time from capture to validated result and from result to first audio. Separate provider errors from browser permission errors. Keep raw images and names out of measurements.
-2. **Cancel abandoned requests.** Propagate a stop or target change to the provider request. Measure how many discarded frames still consume provider time.
-3. **Protect local records.** Add user-controlled export, preview and transactional import. Test duplicate imports, restored person-to-note links and malformed backups. Make face descriptor inclusion an explicit choice.
+2. **Measure cancellation.** Check how much provider time a cancelled request consumes under real network conditions.
+3. **Practice recovery.** Restore a backup in a second browser profile, compare its note counts and verify the user can re-enroll a face. Backups deliberately exclude face descriptors.
 4. **Test accessibility on a device.** Navigate from a reminder to its source with a screen reader, switch people during speech and verify that stopping the camera releases the device. Browser speech and keyboard focus currently have automated coverage with simulated speech.
 5. **Measure startup cost.** The production build reports a Live Vision bundle over 1 MB before compression. Profile model loading and time to first usable frame before deciding where to split it.
 

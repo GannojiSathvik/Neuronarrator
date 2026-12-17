@@ -918,6 +918,31 @@
   width: 100%;
   color: #7b896e;
 }
+.memory-search-hint {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #4e6045;
+}
+.backup-controls {
+  grid-column: 1 / -1;
+  color: #4e6045;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.backup-controls [role="alert"] {
+  color: #94312b;
+}
+.persist-button {
+  min-height: 44px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.backup-preview {
+  max-height: 30vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.8;
+}
 .export-button > svg:last-child {
   margin-left: auto;
 }

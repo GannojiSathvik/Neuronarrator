@@ -8,6 +8,15 @@ import { analyzeImage } from "./vision";
 
 describe("vision service boundary", () => {
   beforeEach(() => invoke.mockReset());
+  it("passes the camera cancellation signal to the transport", async () => {
+    const controller = new AbortController();
+    invoke.mockResolvedValue({ data: { description: "Desk", priority: 1 }, error: null });
+    await analyzeImage("frame", "general", [], "", "", controller.signal);
+    expect(invoke.mock.calls[0][1].signal).toBe(controller.signal);
+    const pending = analyzeImage("second frame", "general", [], "", "", controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
   it("preserves valid responses and bounds the request duration", async () => {
     invoke.mockResolvedValue({
       data: { description: "A chair ahead.", priority: 2 },

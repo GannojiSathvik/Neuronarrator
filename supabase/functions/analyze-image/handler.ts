@@ -77,7 +77,7 @@ interface KnownFace {
 
 // Leave two seconds of the client's 12s timeout for transport and parsing.
 const PROVIDER_BUDGET_MS = 10_000;
-const FALLBACK_RESERVE_MS = 3_500;
+const RETRY_RESERVE_MS = 3_500;
 
 // Groq rejects base64 images over 4 MB; fail fast with a clear error instead
 const MAX_IMAGE_BASE64_LENGTH = 4 * 1024 * 1024;
@@ -194,121 +194,65 @@ export async function analyzeImage(req: Request, getSecret: (name: string) => st
       userPrompt += `\n\nLast time you said: "${previousDescription}"\nIf the scene is basically the same, keep it super brief or mention something different. Don't repeat yourself.`;
     }
 
-    let response: Response | null = null;
-    let lastError = "";
-    let usedModel = "";
-
-    const model = VISION_MODEL;
-    const LOVABLE_API_KEY = getSecret('LOVABLE_API_KEY');
-    const deadline = performance.now() + PROVIDER_BUDGET_MS;
-    const primaryTimeout = LOVABLE_API_KEY ? PROVIDER_BUDGET_MS - FALLBACK_RESERVE_MS : PROVIDER_BUDGET_MS;
-    try {
-      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        signal: AbortSignal.timeout(primaryTimeout),
-        headers: {
-          "Authorization": `Bearer ${GROQ_API_KEY}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model,
-          reasoning_effort: "none",
-          response_format: { type: "json_object" },
-          messages: [
-            { role: "system", content: systemPrompt },
+    const payload = JSON.stringify({
+      model: VISION_MODEL,
+      reasoning_effort: "none",
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content: [
             {
-              role: "user",
-              content: [
-                {
-                  type: "image_url",
-                  image_url: {
-                    url: imageBase64.startsWith("data:")
-                      ? imageBase64
-                      : `data:image/jpeg;base64,${imageBase64}`,
-                  },
-                },
-                { type: "text", text: userPrompt },
-              ],
+              type: "image_url",
+              image_url: {
+                url: imageBase64.startsWith("data:")
+                  ? imageBase64
+                  : `data:image/jpeg;base64,${imageBase64}`,
+              },
             },
+            { type: "text", text: userPrompt },
           ],
-          max_tokens: 1000,
-          temperature: 0.3,
-        }),
-      });
-
-      if (res.ok) {
-        response = res;
-        usedModel = model;
-      } else {
-        await res.body?.cancel();
-        lastError = `${model}: ${res.status}`;
-      }
-    } catch {
-      console.warn(`Model ${model} fetch error`);
-      lastError = `${model}: fetch error`;
-    }
-
-    // ── Ultimate fallback: Lovable AI Gateway (Gemini) ──
-    if (!response) {
+        },
+      ],
+      max_tokens: 1000,
+      temperature: 0.3,
+    });
+    const deadline = performance.now() + PROVIDER_BUDGET_MS;
+    let data: { choices?: { message?: { content?: string } }[] } | undefined;
+    for (const budget of [PROVIDER_BUDGET_MS - RETRY_RESERVE_MS, RETRY_RESERVE_MS]) {
+      if (req.signal.aborted) return new Response(null, { status: 499 });
       const remaining = Math.floor(deadline - performance.now());
-      if (LOVABLE_API_KEY && remaining > 0) {
-        console.log("All Groq models down, falling back to Lovable AI Gateway (Gemini)");
-        try {
-          const geminiRes = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
-            method: "POST",
-            signal: AbortSignal.timeout(Math.min(remaining, FALLBACK_RESERVE_MS)),
-            headers: {
-              "Authorization": `Bearer ${LOVABLE_API_KEY}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              model: "google/gemini-2.5-flash",
-              messages: [
-                { role: "system", content: systemPrompt },
-                {
-                  role: "user",
-                  content: [
-                    {
-                      type: "image_url",
-                      image_url: {
-                        url: imageBase64.startsWith("data:")
-                          ? imageBase64
-                          : `data:image/jpeg;base64,${imageBase64}`,
-                      },
-                    },
-                    { type: "text", text: userPrompt },
-                  ],
-                },
-              ],
-              max_tokens: 1000,
-              temperature: 0.3,
-            }),
-          });
-
-          if (geminiRes.ok) {
-            response = geminiRes;
-            usedModel = "google/gemini-2.5-flash (fallback)";
-          } else {
-            await geminiRes.body?.cancel();
-            console.error("Gemini fallback also failed:", geminiRes.status);
-          }
-        } catch {
-          console.error("Gemini fallback fetch error");
+      if (remaining <= 0) break;
+      const timeout = AbortSignal.timeout(Math.min(remaining, budget));
+      try {
+        const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+          method: "POST",
+          signal: AbortSignal.any([req.signal, timeout]),
+          headers: {
+            "Authorization": `Bearer ${GROQ_API_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: payload,
+        });
+        if (response.ok) {
+          data = await response.json() as typeof data;
+          break;
         }
+        await response.body?.cancel();
+        if (![500, 502, 503, 504].includes(response.status)) break;
+      } catch {
+        if (req.signal.aborted) return new Response(null, { status: 499 });
+        if (!timeout.aborted) break;
       }
     }
 
-    if (!response) {
-      console.error("All models failed. Last error:", lastError);
+    if (!data) {
       return new Response(
-        JSON.stringify({ error: "All vision models are currently unavailable. Please try again in a moment." }),
+        JSON.stringify({ error: "Vision is currently unavailable. Please try again in a moment." }),
         { status: 503, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
     }
-
-    console.log("Vision response received from model:", usedModel, "mode:", mode);
-
-    const data = await response.json() as { choices?: { message?: { content?: string } }[] };
 
     const content = data.choices?.[0]?.message?.content || "";
     const result = parseVisionResult(content, mode);

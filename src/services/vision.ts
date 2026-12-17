@@ -34,6 +34,7 @@ export async function analyzeImage(
   knownFaces: KnownFaceInfo[] = [],
   previousDescription: string = "",
   targetItem: string = "",
+  signal?: AbortSignal,
 ): Promise<VisionResponse> {
   const { data, error } = await functions.invoke("analyze-image", {
     body: {
@@ -45,8 +46,10 @@ export async function analyzeImage(
     },
     // Finish before the 15s watchdog; a hung request otherwise locks the camera capture guard.
     timeout: 12_000,
+    signal,
   });
 
+  if (signal?.aborted) throw new DOMException("Vision request cancelled", "AbortError");
   if (error) {
     console.error("Edge function error:", error);
     // Non-2xx responses come back as FunctionsHttpError with data=null; the function's

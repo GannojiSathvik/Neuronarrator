@@ -40,6 +40,9 @@ import {
   type ConversationMemory,
 } from "@/lib/memory";
 import { memoryRepository } from "@/lib/memoryRepository";
+import { applySpeechPreferences } from "@/lib/speechPreferences";
+import { exportLibrary } from "@/lib/memoryBackup";
+import { BackupControls } from "@/components/BackupControls";
 import "@/memory.css";
 
 const dateLabel = (date: Date) =>
@@ -160,8 +163,7 @@ export default function MemoryWorkspace() {
       return;
     }
     const speech = new SpeechSynthesisUtterance(reminderSpeech);
-    speech.lang = "en-IN";
-    speech.rate = 0.92;
+    applySpeechPreferences(speech, 0.92);
     speech.onend = () => {
       if (activeSpeech.current !== speech) return;
       activeSpeech.current = null;
@@ -181,20 +183,8 @@ export default function MemoryWorkspace() {
     window.speechSynthesis.speak(speech);
   };
   const exportNotes = () => {
-    // Deliberately omit biometric descriptors from a portable conversation export.
-    const payload = {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      people: people.map(({ id, name, relation, isSample }) => ({
-        id,
-        name,
-        relation,
-        isSample: !!isSample,
-      })),
-      memories,
-    };
     const url = URL.createObjectURL(
-      new Blob([JSON.stringify(payload, null, 2)], {
+      new Blob([exportLibrary(people, memories)], {
         type: "application/json",
       }),
     );
@@ -570,7 +560,8 @@ export default function MemoryWorkspace() {
                       <input
                         ref={noteSearchRef}
                         aria-label={`Search memories with ${selected.name}`}
-                        placeholder="Find a moment… try “weekend” or “coffee”"
+                        placeholder="Find a moment…"
+                        aria-describedby="memory-search-hint"
                         value={query}
                         onChange={(event) => setQuery(event.target.value)}
                       />
@@ -587,6 +578,9 @@ export default function MemoryWorkspace() {
                       )}
                       <span>Search notes</span>
                     </label>
+                    <p id="memory-search-hint" className="memory-search-hint">
+                      Try “coffee last week”, “yesterday” or “today”. Last week runs Monday to Sunday.
+                    </p>
                     <div className="search-summary" role="status">
                       {query.trim()
                         ? `${hits.length} matching ${hits.length === 1 ? "memory" : "memories"} for ${selected.name} · ranked by matching words`
@@ -770,6 +764,7 @@ export default function MemoryWorkspace() {
                   Export people & notes
                   <ArrowRight size={14} />
                 </button>
+                <BackupControls disabled={busy || !!storageError} />
                 {hasSamples && (
                   <button
                     className="remove-samples"

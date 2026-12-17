@@ -100,3 +100,20 @@ it("distinguishes vowel marks and matches equivalent Unicode spellings", () => {
   expect(searchMemories(notes, 1, "केला").map(hit => hit.memory.id)).toEqual([1]);
   expect(tokenize("cafe\u0301")).toEqual(tokenize("café"));
 });
+
+it('filters by local calendar week and person before ranking topics', () => {
+  const now = new Date(2026, 11, 17, 10);
+  const notes = [
+    note(1, 1, 'coffee', '2026-12-07T00:00:00'),
+    note(2, 1, 'coffee', '2026-12-14T00:00:00'),
+    note(3, 2, 'coffee', '2026-12-10T09:00:00'),
+    note(4, 1, 'books', '2026-12-13T23:59:59'),
+  ];
+  const ids = (query: string) => searchMemories(notes, 1, query, now).map(hit => hit.memory.id);
+  expect(ids('coffee last week')).toEqual([1]);
+  expect(ids('What did we discuss last week?')).toEqual([4, 1]);
+  expect(ids('पिछले हफ्ते')).toEqual([4, 1]);
+  expect(ids('గత వారం')).toEqual([4, 1]);
+  expect(ids('yesterday')).toEqual([]);
+  expect(searchMemories([note(5, 1, 'आजादी')], 1, 'आजादी', now)).toHaveLength(1);
+});

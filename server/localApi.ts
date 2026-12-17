@@ -1,3 +1,4 @@
+import { perMinute, SpeechCache } from "./requestPolicy.ts";
 import type { Connect, Plugin } from "vite";
 import { analyzeImage } from "../supabase/functions/analyze-image/handler.ts";
 import { speechToText } from "../supabase/functions/speech-to-text/handler.ts";
@@ -21,6 +22,10 @@ function isLocalRequest(req: Connect.IncomingMessage) {
 }
 
 export function localApi(env: Record<string, string>): Plugin {
+  // Finder can scan once every 800 ms (75 frames/min) plus manual captures.
+  const allowFrame = perMinute(90);
+  const allowRecording = perMinute(20);
+  const speech = new SpeechCache();
   const handle: Connect.NextHandleFunction = async (req, res, next) => {
     const path = req.url?.split("?")[0] ?? "";
     const handler = handlers.get(path);
@@ -39,6 +44,13 @@ export function localApi(env: Record<string, string>): Plugin {
       return fail(415, "JSON required");
     }
 
+    if ((handler === analyzeImage && !allowFrame()) || (handler === speechToText && !allowRecording())) {
+      return fail(429, "Too many requests. Please wait before retrying.");
+    }
+
+    const controller = new AbortController();
+    const disconnect = () => controller.abort();
+    res.once("close", disconnect);
     try {
       const chunks: Buffer[] = [];
       let size = 0;
@@ -48,16 +60,32 @@ export function localApi(env: Record<string, string>): Plugin {
         chunks.push(chunk);
       }
 
+      if (controller.signal.aborted) return;
+      const body = Buffer.concat(chunks).toString("utf8");
+      const key = handler === textToSpeech ? speech.key(body) : undefined;
+      if (key) {
+        const cached = speech.get(key);
+        if (cached) {
+          res.end(cached);
+          return;
+        }
+      }
       const request = new Request(`http://localhost${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: Buffer.concat(chunks).toString("utf8"),
+        signal: controller.signal,
+        body,
       });
       const response = await handler(request, (name) => env[name]);
+      const payload = await response.text();
+      if (controller.signal.aborted) return;
+      if (key && response.ok) speech.put(key, payload);
       res.statusCode = response.status;
-      res.end(await response.text());
+      res.end(payload);
     } catch {
-      fail(500, "Local API request failed");
+      if (!controller.signal.aborted) fail(500, "Local API request failed");
+    } finally {
+      res.off("close", disconnect);
     }
   };
 

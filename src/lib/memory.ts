@@ -28,18 +28,42 @@ export function tokenize(text: string): string[] {
   );
 }
 
+// Calendar windows use local midnight, including days with a clock change.
+function dateFilter(query: string, now: Date) {
+  const daysSinceMonday = (now.getDay() + 6) % 7;
+  const ranges = [
+    { pattern: /\blast week\b|पिछले हफ्ते|గత వారం/iu, days: 7, offset: -7 - daysSinceMonday },
+    { pattern: /\byesterday\b|నిన్న/iu, days: 1, offset: -1 },
+    { pattern: /\btoday\b|आज|ఈ రోజు/iu, days: 1, offset: 0 },
+  ];
+  for (const { pattern, days, offset } of ranges) {
+    const match = pattern.exec(query);
+    if (!match) continue;
+    const before = query.slice(0, match.index);
+    const after = query.slice(match.index + match[0].length);
+    if (/[\p{L}\p{M}\p{N}]$/u.test(before) || /^[\p{L}\p{M}\p{N}]/u.test(after)) continue;
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    const end = new Date(start);
+    end.setDate(start.getDate() + days);
+    return { start, end, topic: query.replace(pattern, " ").replace(/\bdiscuss\b/gi, " ") };
+  }
+}
+
 /** BM25 over one person's notes. Scope BEFORE ranking to prevent cross-person recall. */
 export function searchMemories(
   memories: ConversationMemory[],
   personId: number,
   query: string,
+  now = new Date(),
 ): MemoryHit[] {
-  const scoped = memories.filter((memory) => memory.personId === personId);
-  const terms = [...new Set(tokenize(query))];
+  const window = dateFilter(query, now);
+  const scoped = memories.filter((memory) => memory.personId === personId &&
+    (!window || (memory.occurredAt >= window.start && memory.occurredAt < window.end)));
+  const terms = [...new Set(tokenize(window?.topic ?? query))];
   const newestFirst = (a: MemoryHit, b: MemoryHit) =>
     b.memory.occurredAt.getTime() - a.memory.occurredAt.getTime() ||
     (b.memory.id ?? 0) - (a.memory.id ?? 0);
-  if (!query.trim())
+  if (!query.trim() || (window && !terms.length))
     return scoped
       .map((memory) => ({ memory, score: 0, matchedTerms: [] }))
       .sort(newestFirst);

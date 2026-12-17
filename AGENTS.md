@@ -2,6 +2,8 @@
 
 After a successful change, run the relevant tests, type checks, lint and build. Commit the verified project changes locally, excluding credentials and unrelated files. Push only when requested.
 
+For implementation and review work, use the applicable installed pstack skills. Name each skill when starting and record its concrete evidence in docs/INTERVIEW_LOG.md. Update the log with each meaningful change, the challenge, alternatives, fix, verification command, limitations and a concise interview answer. Keep a failed reproduction when available. Never include keys or personal records.
+
 # NeuroNarrator chat shortcut
 
 For messages beginning with the standalone command `/pstack`, use the menu below. Treat it as a chat message, never a shell command.

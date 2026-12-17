@@ -47,10 +47,24 @@ const Index = () => {
   const watchdogTimerRef = useRef<number | null>(null);
   const cameraRef = useRef<LiveCameraRef>(null);
   const lastDescriptionRef = useRef<string>("");
-  const captureCountRef = useRef(0);
+  const requestRef = useRef<AbortController | null>(null);
+  const previousSpeech = useRef<{ text: string; at: number } | null>(null);
+  const [metrics, setMetrics] = useState({ completed: 0, failed: 0, cancelled: 0, repeats: 0, totalMs: 0 });
   const analysisStartedAtRef = useRef<number>(0);
   // Incremented per capture cycle; the watchdog/stopStream bump it to invalidate an in-flight analysis
   const analysisCycleRef = useRef(0);
+  const cancelAnalysis = useCallback(() => {
+    analysisCycleRef.current += 1;
+    if (requestRef.current) {
+      requestRef.current.abort();
+      setMetrics(m => ({ ...m, cancelled: m.cancelled + 1 }));
+    }
+    requestRef.current = null;
+    isAnalyzingRef.current = false;
+    analysisStartedAtRef.current = 0;
+    previousSpeech.current = null;
+  }, []);
+
   const brailleTimerRef = useRef<number | null>(null);
   const stopStreamRef = useRef<() => void>(() => {});
   const modalOpenRef = useRef(false);
@@ -178,9 +192,7 @@ const Index = () => {
     const previous = previousModeRef.current;
     if (previous.mode === mode && previous.targetItem === targetItem) return;
     previousModeRef.current = { mode, targetItem };
-    analysisCycleRef.current += 1;
-    isAnalyzingRef.current = false;
-    analysisStartedAtRef.current = 0;
+    cancelAnalysis();
     unknownFacePauseUntilRef.current = 0;
     lastDescriptionRef.current = "";
     if (brailleTimerRef.current) window.clearTimeout(brailleTimerRef.current);
@@ -191,7 +203,7 @@ const Index = () => {
     setShowWarning(false);
     setFinderFound(undefined);
     triggerNextCapture();
-  }, [mode, targetItem, triggerNextCapture]);
+  }, [mode, targetItem, triggerNextCapture, cancelAnalysis]);
 
   const onSpeechEnd = useCallback(() => {
     triggerNextCapture();
@@ -213,9 +225,7 @@ const Index = () => {
         const analysisDuration = Date.now() - analysisStartedAtRef.current;
         if (analysisDuration > 15000) {
           console.warn("Watchdog: analysis stuck for 15s+, force-resetting");
-          analysisCycleRef.current += 1; // the stuck cycle's late result/finally is now ignored
-          isAnalyzingRef.current = false;
-          analysisStartedAtRef.current = 0;
+          cancelAnalysis();
           setCaptureRequestId(prev => prev + 1);
           return;
         }
@@ -241,14 +251,14 @@ const Index = () => {
         watchdogTimerRef.current = null;
       }
     };
-  }, [isAutoCapturing, isBusy, stop]);
+  }, [isAutoCapturing, isBusy, stop, cancelAnalysis]);
 
   const handleCapture = useCallback(async (base64: string): Promise<void> => {
     if (isAnalyzingRef.current || modalOpenRef.current || !isActiveRef.current) return;
     if (isBusy()) return;
     isAnalyzingRef.current = true;
     analysisStartedAtRef.current = Date.now();
-    captureCountRef.current += 1;
+
     const cycle = ++analysisCycleRef.current;
     const isStale = () => cycle !== analysisCycleRef.current || !isActiveRef.current || modalOpenRef.current;
 
@@ -319,10 +329,18 @@ const Index = () => {
       }
 
       // Send image to vision API with mode + targetItem
-      const result = await analyzeImageService(base64, mode, knownFaces, lastDescriptionRef.current, targetItem);
+      if (isStale()) return;
+      const controller = new AbortController();
+      requestRef.current = controller;
+      const started = performance.now();
+      const result = await analyzeImageService(
+        base64, mode, knownFaces, lastDescriptionRef.current, targetItem, controller.signal,
+      );
       // Drop results that arrive after the stream stopped or the watchdog abandoned this cycle
       if (isStale()) return;
 
+      const elapsed = performance.now() - started;
+      setMetrics(m => ({ ...m, completed: m.completed + 1, totalMs: m.totalMs + elapsed }));
       setFinderFound(mode === "finder" ? result.found : undefined);
       setPriority(result.priority);
       setCaptionText(result.description);
@@ -367,6 +385,7 @@ const Index = () => {
         const speechText = result.text_content || result.description;
 
         if (result.priority > 7) {
+          previousSpeech.current = null;
           setAnalysisState("warning");
           setShowWarning(true);
           sosPattern();
@@ -384,13 +403,26 @@ const Index = () => {
         } else {
           setAnalysisState("success");
           setShowWarning(false);
+          const previous = previousSpeech.current;
+          const now = Date.now();
+          if (mode === "general" && result.hazards.length === 0 && previous?.text === speechText &&
+              now - previous.at < 15_000) {
+            setMetrics(m => ({ ...m, repeats: m.repeats + 1 }));
+            window.setTimeout(() => {
+              if (!isStale()) triggerNextCapture();
+            }, 1200);
+            return;
+          }
+          previousSpeech.current = result.hazards.length ? null : { text: speechText, at: now };
           playHazardSound(result.priority);
-          speechStartedAtRef.current = Date.now();
+          speechStartedAtRef.current = now;
           speak(speechText, 5, { onEnd: onSpeechEnd });
         }
       }
     } catch (error) {
       if (isStale()) return;
+      previousSpeech.current = null;
+      setMetrics(m => ({ ...m, failed: m.failed + 1 }));
       console.error("Analysis error:", error);
       setFinderFound(undefined);
       setAnalysisState("error");
@@ -401,11 +433,12 @@ const Index = () => {
     } finally {
       // Only clear the in-flight flag if a newer cycle hasn't taken over
       if (cycle === analysisCycleRef.current) {
+        requestRef.current = null;
         isAnalyzingRef.current = false;
         analysisStartedAtRef.current = 0;
       }
     }
-  }, [speak, stop, sosPattern, playHapticMessage, playHazardSound, playFoundPing, playNotFoundThrum, mode, targetItem, onSpeechEnd, isModelsLoaded, detectAndMatch, isBusy, forceRestartVoice]);
+  }, [speak, stop, sosPattern, playHapticMessage, playHazardSound, playFoundPing, playNotFoundThrum, mode, targetItem, onSpeechEnd, isModelsLoaded, detectAndMatch, isBusy, forceRestartVoice, triggerNextCapture]);
 
   const startStream = useCallback(() => {
     if (isAutoCapturing) return;
@@ -429,13 +462,12 @@ const Index = () => {
     setIsAutoCapturing(false);
     setCameraEnabled(false); // unmount the webcam so the camera actually turns off
     isActiveRef.current = false;
-    analysisCycleRef.current += 1; // invalidate any in-flight analysis
-    isAnalyzingRef.current = false;
+    cancelAnalysis();
     if (brailleTimerRef.current) {
       window.clearTimeout(brailleTimerRef.current);
       brailleTimerRef.current = null;
     }
-    captureCountRef.current = 0;
+    lastDescriptionRef.current = "";
     speechStartedAtRef.current = 0;
     analysisStartedAtRef.current = 0;
     unknownFacePauseUntilRef.current = 0;
@@ -446,13 +478,21 @@ const Index = () => {
     setShowWarning(false);
     stop();
     stopHaptic();
-  }, [stop, stopHaptic]);
+  }, [stop, stopHaptic, cancelAnalysis]);
   stopStreamRef.current = stopStream;
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden" && isActiveRef.current) stopStreamRef.current();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
 
   // Clear the pending braille timer on unmount
   useEffect(() => () => {
     isActiveRef.current = false;
-    analysisCycleRef.current += 1;
+    requestRef.current?.abort();
     if (brailleTimerRef.current) window.clearTimeout(brailleTimerRef.current);
   }, []);
 
@@ -635,7 +675,7 @@ const Index = () => {
       />
 
       {/* Settings Modal */}
-      <SettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal metrics={metrics} isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
 
       {/* Add Person Modal */}
       <AddPersonModal

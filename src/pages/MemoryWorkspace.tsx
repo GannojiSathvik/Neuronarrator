@@ -36,11 +36,12 @@ import { useMemoryLibrary } from "@/hooks/useMemoryLibrary";
 import { MemoryEditor, PersonEditor } from "@/components/MemoryEditors";
 import {
   memoryExcerpt,
+  groupNotes,
   searchMemories,
   type ConversationMemory,
 } from "@/lib/memory";
 import { memoryRepository } from "@/lib/memoryRepository";
-import { applySpeechPreferences } from "@/lib/speechPreferences";
+import { useBrowserSpeech } from "@/hooks/useBrowserSpeech";
 import { exportLibrary } from "@/lib/memoryBackup";
 import { BackupControls } from "@/components/BackupControls";
 import "@/memory.css";
@@ -85,21 +86,19 @@ export default function MemoryWorkspace() {
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
   const [reading, setReading] = useState(false);
-  const activeSpeech = useRef<SpeechSynthesisUtterance | null>(null);
+  const { play, cancel } = useBrowserSpeech();
   const noteSearchRef = useRef<HTMLInputElement>(null);
   const selected =
     people.find((person) => person.id === Number(params.get("person"))) ??
     people[0];
   const selectedId = selected?.id;
-  const timeline = useMemo(
-    () => searchMemories(memories, selectedId ?? -1, ""),
-    [memories, selectedId],
-  );
+  const notesByPerson = useMemo(() => groupNotes(memories), [memories]);
+  const timeline = notesByPerson.get(selectedId);
   const hits = useMemo(
-    () => searchMemories(memories, selectedId ?? -1, query),
-    [memories, selectedId, query],
+    () => timeline ? searchMemories(timeline, selectedId, query) : [],
+    [timeline, selectedId, query],
   );
-  const reminder = query.trim() ? hits[0]?.memory : timeline[0]?.memory;
+  const reminder = hits[0]?.memory;
   const reminderSpeech = reminder && selected
     ? `${selected.name}, ${selected.relation}. From your saved note on ${dateLabel(reminder.occurredAt)}. ${memoryExcerpt(reminder.body)}`
     : "";
@@ -117,12 +116,8 @@ export default function MemoryWorkspace() {
 
   useEffect(() => {
     setReading(false);
-    return () => {
-      if (!activeSpeech.current) return;
-      activeSpeech.current = null;
-      window.speechSynthesis?.cancel();
-    };
-  }, [selectedId, reminder?.id, reminderSpeech]);
+    return cancel;
+  }, [selectedId, reminder?.id, reminderSpeech, cancel]);
 
   const select = (id: number) =>
     setParams({ person: String(id) }, { replace: true });
@@ -152,9 +147,8 @@ export default function MemoryWorkspace() {
       );
     });
   const readReminder = () => {
-    if (activeSpeech.current) {
-      activeSpeech.current = null;
-      window.speechSynthesis?.cancel();
+    if (reading) {
+      cancel();
       setReading(false);
       return;
     }
@@ -162,25 +156,15 @@ export default function MemoryWorkspace() {
       setActionError("Read-aloud is unavailable in this browser.");
       return;
     }
-    const speech = new SpeechSynthesisUtterance(reminderSpeech);
-    applySpeechPreferences(speech, 0.92);
-    speech.onend = () => {
-      if (activeSpeech.current !== speech) return;
-      activeSpeech.current = null;
-      setReading(false);
-    };
-    speech.onerror = () => {
-      if (activeSpeech.current !== speech) return;
-      activeSpeech.current = null;
-      setReading(false);
-      setActionError(
-        "Read-aloud could not finish. Your note is still available below.",
-      );
-    };
-    window.speechSynthesis.cancel();
-    activeSpeech.current = speech;
     setReading(true);
-    window.speechSynthesis.speak(speech);
+    play(reminderSpeech, {
+      rate: 0.92,
+      onEnd: () => setReading(false),
+      onError: () => {
+        setReading(false);
+        setActionError("Read-aloud could not finish. Your note is still available below.");
+      },
+    });
   };
   const exportNotes = () => {
     const url = URL.createObjectURL(
@@ -396,9 +380,7 @@ export default function MemoryWorkspace() {
                 </label>
                 <div className="people-list">
                   {filteredPeople.map((person, index) => {
-                    const count = memories.filter(
-                      (memory) => memory.personId === person.id,
-                    ).length;
+                    const count = notesByPerson.get(person.id)?.length ?? 0;
                     return (
                       <button
                         key={person.id}
@@ -460,8 +442,8 @@ export default function MemoryWorkspace() {
                         <p>
                           {selected.relation}
                           <span>·</span>
-                          {timeline.length} saved{" "}
-                          {timeline.length === 1 ? "memory" : "memories"}
+                          {timeline?.length ?? 0} saved{" "}
+                          {timeline?.length === 1 ? "memory" : "memories"}
                         </p>
                       </div>
                       <button
@@ -889,7 +871,7 @@ export default function MemoryWorkspace() {
                   if (deleteTarget.kind === "person")
                     await memoryRepository.deletePerson(deleteTarget.id);
                   else await memoryRepository.deleteMemory(deleteTarget.id);
-                  window.speechSynthesis?.cancel();
+                  cancel();
                   setReading(false);
                   setDeleteTarget(null);
                   setNotice("Removed from your memory space.");

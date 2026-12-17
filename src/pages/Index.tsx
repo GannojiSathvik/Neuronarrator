@@ -1,3 +1,4 @@
+import { useScanSession, type ScanTurn } from "@/hooks/useScanSession";
 import { useState, useCallback, useRef, useEffect } from "react";
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMemoryLibrary } from '@/hooks/useMemoryLibrary';
@@ -39,37 +40,12 @@ const Index = () => {
   const [priority, setPriority] = useState(0);
   const [finderFound, setFinderFound] = useState<boolean | undefined>();
   const [showWarning, setShowWarning] = useState(false);
-  const [captureRequestId, setCaptureRequestId] = useState(0);
-  const [cameraEnabled, setCameraEnabled] = useState(false);
-  const isAnalyzingRef = useRef(false);
-  const isActiveRef = useRef(false);
-  const speechStartedAtRef = useRef<number>(0);
-  const watchdogTimerRef = useRef<number | null>(null);
   const cameraRef = useRef<LiveCameraRef>(null);
   const lastDescriptionRef = useRef<string>("");
-  const requestRef = useRef<AbortController | null>(null);
   const previousSpeech = useRef<{ text: string; at: number } | null>(null);
   const [metrics, setMetrics] = useState({ completed: 0, failed: 0, cancelled: 0, repeats: 0, totalMs: 0 });
-  const analysisStartedAtRef = useRef<number>(0);
-  // Incremented per capture cycle; the watchdog/stopStream bump it to invalidate an in-flight analysis
-  const analysisCycleRef = useRef(0);
-  const cancelAnalysis = useCallback(() => {
-    analysisCycleRef.current += 1;
-    if (requestRef.current) {
-      requestRef.current.abort();
-      setMetrics(m => ({ ...m, cancelled: m.cancelled + 1 }));
-    }
-    requestRef.current = null;
-    isAnalyzingRef.current = false;
-    analysisStartedAtRef.current = 0;
-    previousSpeech.current = null;
-  }, []);
-
   const brailleTimerRef = useRef<number | null>(null);
   const stopStreamRef = useRef<() => void>(() => {});
-  const modalOpenRef = useRef(false);
-  modalOpenRef.current = addPersonOpen || settingsOpen;
-
   // Unknown-face pause: suppress TTS for 5s so user can say "neuro remember [name]"
   const unknownFacePauseUntilRef = useRef<number>(0);
   const lastUnknownDescriptorRef = useRef<Float32Array | null>(null);
@@ -91,7 +67,7 @@ const Index = () => {
     stopListening: stopVoiceControl,
     setCommandMode,
     setTargetItem,
-  } = useVoiceControl();
+  } = useVoiceControl(text => { void speak(text, 5, { browserOnly: true, rate: 1.1 }); });
 
   // Map commandMode to VisionMode
   const mode: VisionMode = commandMode === "currency" ? "currency" 
@@ -173,18 +149,6 @@ const Index = () => {
     enabled: isAutoCapturing && !isVoiceControlListening && !addPersonOpen && !settingsOpen,
   });
 
-  // Kick the next capture
-  const triggerNextCapture = useCallback(() => {
-    speechStartedAtRef.current = 0;
-    if (isActiveRef.current && !modalOpenRef.current && !isBusy()) {
-      setTimeout(() => {
-        if (isActiveRef.current && !isAnalyzingRef.current) {
-          setCaptureRequestId(prev => prev + 1);
-        }
-      }, 300);
-    }
-  }, [isBusy]);
-
   // Both voice controls update these values. Retire the previous request even
   // when only the finder target changes, and restart with the new parameters.
   const previousModeRef = useRef({ mode, targetItem });
@@ -192,7 +156,7 @@ const Index = () => {
     const previous = previousModeRef.current;
     if (previous.mode === mode && previous.targetItem === targetItem) return;
     previousModeRef.current = { mode, targetItem };
-    cancelAnalysis();
+    previousSpeech.current = null;
     unknownFacePauseUntilRef.current = 0;
     lastDescriptionRef.current = "";
     if (brailleTimerRef.current) window.clearTimeout(brailleTimerRef.current);
@@ -202,65 +166,10 @@ const Index = () => {
     setPriority(0);
     setShowWarning(false);
     setFinderFound(undefined);
-    triggerNextCapture();
-  }, [mode, targetItem, triggerNextCapture, cancelAnalysis]);
+  }, [mode, targetItem]);
 
-  const onSpeechEnd = useCallback(() => {
-    triggerNextCapture();
-  }, [triggerNextCapture]);
-
-  // Watchdog
-  useEffect(() => {
-    if (!isAutoCapturing) {
-      if (watchdogTimerRef.current) {
-        window.clearInterval(watchdogTimerRef.current);
-        watchdogTimerRef.current = null;
-      }
-      return;
-    }
-
-    watchdogTimerRef.current = window.setInterval(() => {
-      if (modalOpenRef.current) return;
-      if (isAnalyzingRef.current && analysisStartedAtRef.current > 0) {
-        const analysisDuration = Date.now() - analysisStartedAtRef.current;
-        if (analysisDuration > 15000) {
-          console.warn("Watchdog: analysis stuck for 15s+, force-resetting");
-          cancelAnalysis();
-          setCaptureRequestId(prev => prev + 1);
-          return;
-        }
-      }
-
-      if (isActiveRef.current && !isAnalyzingRef.current && !isBusy()) {
-        console.log("Watchdog: forcing next capture");
-        setCaptureRequestId(prev => prev + 1);
-      } else if (isActiveRef.current && isBusy() && speechStartedAtRef.current > 0) {
-        const elapsed = Date.now() - speechStartedAtRef.current;
-        if (elapsed > 12000) {
-          console.warn("Watchdog: speech stuck for 12s+, forcing stop & next capture");
-          stop();
-          speechStartedAtRef.current = 0;
-          setCaptureRequestId(prev => prev + 1);
-        }
-      }
-    }, 5000);
-
-    return () => {
-      if (watchdogTimerRef.current) {
-        window.clearInterval(watchdogTimerRef.current);
-        watchdogTimerRef.current = null;
-      }
-    };
-  }, [isAutoCapturing, isBusy, stop, cancelAnalysis]);
-
-  const handleCapture = useCallback(async (base64: string): Promise<void> => {
-    if (isAnalyzingRef.current || modalOpenRef.current || !isActiveRef.current) return;
-    if (isBusy()) return;
-    isAnalyzingRef.current = true;
-    analysisStartedAtRef.current = Date.now();
-
-    const cycle = ++analysisCycleRef.current;
-    const isStale = () => cycle !== analysisCycleRef.current || !isActiveRef.current || modalOpenRef.current;
+  const handleCapture = async (base64: string, turn: ScanTurn) => {
+    const isStale = () => turn.signal.aborted;
 
     setAnalysisState("analyzing");
 
@@ -309,13 +218,7 @@ const Index = () => {
         if (now < unknownFacePauseUntilRef.current) {
           setAnalysisState("success");
           setCaptionText("Unknown face detected — say \"Neuro remember [name]\" to save");
-          isAnalyzingRef.current = false;
-          analysisStartedAtRef.current = 0;
-          setTimeout(() => {
-            if (isActiveRef.current && !isAnalyzingRef.current) {
-              setCaptureRequestId(prev => prev + 1);
-            }
-          }, 1500);
+          turn.next(1500);
           return;
         }
       } else if (mode === "general") {
@@ -325,16 +228,15 @@ const Index = () => {
       if (import.meta.env.MISSING_LOCAL_VISION) {
         setAnalysisState("idle");
         setCaptionText("");
+        turn.next(5000);
         return;
       }
 
       // Send image to vision API with mode + targetItem
       if (isStale()) return;
-      const controller = new AbortController();
-      requestRef.current = controller;
       const started = performance.now();
       const result = await analyzeImageService(
-        base64, mode, knownFaces, lastDescriptionRef.current, targetItem, controller.signal,
+        base64, mode, knownFaces, lastDescriptionRef.current, targetItem, turn.signal,
       );
       // Drop results that arrive after the stream stopped or the watchdog abandoned this cycle
       if (isStale()) return;
@@ -357,19 +259,10 @@ const Index = () => {
           if ("vibrate" in navigator) {
             try { navigator.vibrate([200, 100, 200, 100, 200]); } catch { /* vibration unsupported */ }
           }
-          speechStartedAtRef.current = Date.now();
-          speak(result.description, 8, { onEnd: onSpeechEnd });
+          speak(result.description, 8, { onEnd: turn.narration() });
         } else {
           playNotFoundThrum();
-          // Short delay then next capture — no speech for not-found to keep scanning fast
-          setAnalysisState("success");
-          isAnalyzingRef.current = false;
-          analysisStartedAtRef.current = 0;
-          setTimeout(() => {
-            if (isActiveRef.current && !isAnalyzingRef.current) {
-              setCaptureRequestId(prev => prev + 1);
-            }
-          }, 800);
+          turn.next(800);
           return;
         }
       }
@@ -377,8 +270,7 @@ const Index = () => {
       else if (mode === "currency") {
         setAnalysisState("success");
         setShowWarning(false);
-        speechStartedAtRef.current = Date.now();
-        speak(result.description, 5, { onEnd: onSpeechEnd });
+        speak(result.description, 5, { onEnd: turn.narration() });
       }
       // Handle standard/general modes
       else {
@@ -390,15 +282,14 @@ const Index = () => {
           setShowWarning(true);
           sosPattern();
           playHazardSound(result.priority);
-          speechStartedAtRef.current = Date.now();
-          speak(`Warning! ${result.description}`, 10, { onEnd: onSpeechEnd });
+          speak(`Warning! ${result.description}`, 10, { onEnd: turn.narration() });
           // Braille the hazard name after the SOS pattern (~1.9s) — playHapticMessage calls
           // vibrate(0), which would otherwise cancel the SOS vibration immediately.
           const hazardWord = result.hazards[0] || result.description.split(" ").slice(0, 2).join(" ");
           if (brailleTimerRef.current) window.clearTimeout(brailleTimerRef.current);
           brailleTimerRef.current = window.setTimeout(() => {
             brailleTimerRef.current = null;
-            if (isActiveRef.current) playHapticMessage(hazardWord);
+            playHapticMessage(hazardWord);
           }, 2000);
         } else {
           setAnalysisState("success");
@@ -408,15 +299,12 @@ const Index = () => {
           if (mode === "general" && result.hazards.length === 0 && previous?.text === speechText &&
               now - previous.at < 15_000) {
             setMetrics(m => ({ ...m, repeats: m.repeats + 1 }));
-            window.setTimeout(() => {
-              if (!isStale()) triggerNextCapture();
-            }, 1200);
+            turn.next(1500);
             return;
           }
           previousSpeech.current = result.hazards.length ? null : { text: speechText, at: now };
           playHazardSound(result.priority);
-          speechStartedAtRef.current = now;
-          speak(speechText, 5, { onEnd: onSpeechEnd });
+          speak(speechText, 5, { onEnd: turn.narration() });
         }
       }
     } catch (error) {
@@ -429,47 +317,41 @@ const Index = () => {
       const errorMsg = error instanceof Error ? error.message : "Unknown error";
       setCaptionText(errorMsg);
       setTextContent("");
-      speak("Hmm, something went wrong. Retrying.", 5, { onEnd: onSpeechEnd });
-    } finally {
-      // Only clear the in-flight flag if a newer cycle hasn't taken over
-      if (cycle === analysisCycleRef.current) {
-        requestRef.current = null;
-        isAnalyzingRef.current = false;
-        analysisStartedAtRef.current = 0;
-      }
+      speak("Hmm, something went wrong. Retrying.", 5, { onEnd: turn.narration() });
     }
-  }, [speak, stop, sosPattern, playHapticMessage, playHazardSound, playFoundPing, playNotFoundThrum, mode, targetItem, onSpeechEnd, isModelsLoaded, detectAndMatch, isBusy, forceRestartVoice, triggerNextCapture]);
+  };
+
+  useScanSession({
+    active: isAutoCapturing,
+    paused: settingsOpen || addPersonOpen || isVoiceControlListening,
+    mode,
+    target: targetItem,
+    capture: () => cameraRef.current?.capture() ?? null,
+    analyze: handleCapture,
+    isBusy,
+    stopSpeech: stop,
+    onCancel: () => {
+      previousSpeech.current = null;
+      setMetrics(m => ({ ...m, cancelled: m.cancelled + 1 }));
+      setAnalysisState("idle");
+    },
+  });
 
   const startStream = useCallback(() => {
     if (isAutoCapturing) return;
-    setCameraEnabled(true);
     setIsAutoCapturing(true);
-    isActiveRef.current = true;
     unknownFacePauseUntilRef.current = 0;
-
     unlockAudioForMobile();
-
-    setTimeout(() => {
-      if (isActiveRef.current) {
-        // Always bump (never reset to 1): LiveCamera only captures when the id increases,
-        // so a hard-coded 1 stalls the loop after a stop/start until the watchdog fires.
-        setCaptureRequestId(prev => prev + 1);
-      }
-    }, 1500);
   }, [isAutoCapturing]);
 
   const stopStream = useCallback(() => {
     setIsAutoCapturing(false);
-    setCameraEnabled(false); // unmount the webcam so the camera actually turns off
-    isActiveRef.current = false;
-    cancelAnalysis();
+    previousSpeech.current = null;
     if (brailleTimerRef.current) {
       window.clearTimeout(brailleTimerRef.current);
       brailleTimerRef.current = null;
     }
     lastDescriptionRef.current = "";
-    speechStartedAtRef.current = 0;
-    analysisStartedAtRef.current = 0;
     unknownFacePauseUntilRef.current = 0;
     setAnalysisState("idle");
     setCaptionText("");
@@ -478,21 +360,19 @@ const Index = () => {
     setShowWarning(false);
     stop();
     stopHaptic();
-  }, [stop, stopHaptic, cancelAnalysis]);
+  }, [stop, stopHaptic]);
   stopStreamRef.current = stopStream;
 
   useEffect(() => {
     const onVisibilityChange = () => {
-      if (document.visibilityState === "hidden" && isActiveRef.current) stopStreamRef.current();
+      if (document.visibilityState === "hidden" && isAutoCapturing) stopStreamRef.current();
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
-  }, []);
+  }, [isAutoCapturing]);
 
   // Clear the pending braille timer on unmount
   useEffect(() => () => {
-    isActiveRef.current = false;
-    requestRef.current?.abort();
     if (brailleTimerRef.current) window.clearTimeout(brailleTimerRef.current);
   }, []);
 
@@ -517,11 +397,12 @@ const Index = () => {
   // Push-to-talk handlers
   const handleTouchStart = useCallback(() => {
     if (!isAutoCapturing) return;
+    stop();
     playListeningChime();
     // Release the always-on recognizer first — browsers allow only one active recognition session
     pauseVoiceCommand();
     startVoiceControl();
-  }, [isAutoCapturing, playListeningChime, pauseVoiceCommand, startVoiceControl]);
+  }, [isAutoCapturing, playListeningChime, pauseVoiceCommand, startVoiceControl, stop]);
 
   const handleTouchEnd = useCallback(() => {
     stopVoiceControl();
@@ -559,13 +440,9 @@ const Index = () => {
       {/* Live Camera Background */}
       <LiveCamera
         ref={cameraRef}
-        onCapture={handleCapture}
         isAutoCapturing={isAutoCapturing}
         isAnalyzing={analysisState === "analyzing"}
         priority={priority}
-        smartLoopEnabled={true}
-        captureRequestId={captureRequestId}
-        cameraEnabled={cameraEnabled}
       />
 
       {/* Warning Banner */}

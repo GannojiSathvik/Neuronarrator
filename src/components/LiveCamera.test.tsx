@@ -1,6 +1,7 @@
-import { act, render } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { LiveCamera } from "./LiveCamera";
+import { createRef } from "react";
+import { LiveCamera, type LiveCameraRef } from "./LiveCamera";
 
 vi.mock("react-webcam", async () => {
   const { forwardRef, useImperativeHandle } = await import("react");
@@ -12,19 +13,16 @@ vi.mock("react-webcam", async () => {
   };
 });
 
-it.each([true, false])("resumes a pending frame only when scanning remains active (%s)", async (active) => {
-  let finish!: () => void;
-  const pending = new Promise<void>((resolve) => { finish = resolve; });
-  const onCapture = vi.fn().mockReturnValueOnce(pending);
-  const camera = (id: number, scanning = true) => (
-    <LiveCamera cameraEnabled isAutoCapturing={scanning} smartLoopEnabled
-      isAnalyzing={false} priority={0} captureRequestId={id} onCapture={onCapture} />
+it("exposes a frame only while the webcam is mounted", () => {
+  const ref = createRef<LiveCameraRef>();
+  const camera = (active: boolean) => (
+    <LiveCamera ref={ref} isAutoCapturing={active} isAnalyzing={false} priority={0} />
   );
-  const view = render(camera(1));
-  view.rerender(camera(2));
-  view.rerender(camera(3, active));
-  expect(onCapture).toHaveBeenCalledTimes(1);
-  await act(async () => { finish(); await pending; });
-  expect(onCapture).toHaveBeenCalledTimes(active ? 2 : 1);
+  const view = render(camera(false));
+  expect(ref.current.capture()).toBeNull();
+  view.rerender(camera(true));
+  expect(ref.current.capture()).toBe("frame");
+  view.rerender(camera(false));
+  expect(ref.current.capture()).toBeNull();
   view.unmount();
 });

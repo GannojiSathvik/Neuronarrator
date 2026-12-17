@@ -4,6 +4,8 @@
 
 Memory Space at `/` saves people, conversation notes and optional face descriptors in the browser. Live Vision at `/vision` captures individual frames. In general mode it can match familiar faces locally and add their names and relationships to the vision request. Conversation notes stay in the browser. The camera frame itself can contain faces.
 
+[The scan session](../src/hooks/useScanSession.ts) requests a frame from LiveCamera after warm-up. Each turn owns its cancellation signal. A turn can schedule another capture or wait for speech to finish. Changing the target, pausing for a dialog or stopping the camera clears pending work. A 15-second analysis deadline and a 12-second speech deadline recover stalled turns.
+
 The client selects a transport at startup. With `npm run dev:local`, Vite routes requests through [local middleware](../server/localApi.ts). Hosted builds send them to Supabase Edge Functions. Both call the same handlers, so a parser change applies to both paths after deployment.
 
 | Action | Processing | Failure behavior |
@@ -18,7 +20,7 @@ Face matching requires model files downloaded from an external host. Browser spe
 
 ## Why keep IndexedDB?
 
-A person can have many notes. The [schema](../src/lib/faceDatabase.ts) keeps one person record and separate notes linked by personId. An index orders notes by person and time. When the camera recognizes a person, [the query](../src/hooks/useMemoryLibrary.ts) reads the latest two notes for that person. Switching faces hides the old results immediately. The main library still loads the full list for browsing.
+A person can have many notes. The [schema](../src/lib/faceDatabase.ts) keeps one person record and separate notes linked by personId. An index orders notes by person and time. When the camera recognizes a person, [the query](../src/hooks/useMemoryLibrary.ts) reads the latest two notes for that person. Switching faces hides the old results immediately. The main library loads the full list for browsing and groups it once per update for counts and person-scoped search.
 
 MongoDB could also store these records. It would require running a separate service and exposing an API for browser access. The current single-browser use case already supports structured records, binary descriptors, indexes and transactions. A change in data ownership would justify revisiting the decision.
 

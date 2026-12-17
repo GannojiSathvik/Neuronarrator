@@ -49,6 +49,17 @@ function dateFilter(query: string, now: Date) {
   }
 }
 
+export function groupNotes(notes: ConversationMemory[]) {
+  const groups = new Map<number, ConversationMemory[]>();
+  for (const note of notes) {
+    const { personId } = note;
+    const group = groups.get(personId);
+    if (group) group.push(note);
+    else groups.set(personId, [note]);
+  }
+  return groups;
+}
+
 /** BM25 over one person's notes. Scope BEFORE ranking to prevent cross-person recall. */
 export function searchMemories(
   memories: ConversationMemory[],

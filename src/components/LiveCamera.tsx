@@ -1,31 +1,24 @@
-import { useRef, useState, useCallback, useEffect, useImperativeHandle, forwardRef } from "react";
+import { useRef, useState, useCallback, useImperativeHandle, forwardRef } from "react";
 import Webcam from "react-webcam";
 import { SwitchCamera, Loader2, Camera } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AnimatePresence, motion } from "framer-motion";
 
 interface LiveCameraProps {
-  onCapture: (base64: string) => Promise<void>;
   isAutoCapturing: boolean;
   isAnalyzing: boolean;
   priority: number;
-  smartLoopEnabled: boolean;
-  captureRequestId: number;
-  cameraEnabled: boolean;
 }
 
 export interface LiveCameraRef {
+  capture: () => string | null;
   getVideoElement: () => HTMLVideoElement | null;
 }
  
 export const LiveCamera = forwardRef<LiveCameraRef, LiveCameraProps>(({
-  onCapture,
   isAutoCapturing,
   isAnalyzing,
   priority,
-  smartLoopEnabled,
-  captureRequestId,
-  cameraEnabled,
 }, ref) => {
   const webcamRef = useRef<Webcam>(null);
   // Default to "user" on desktop (MacBook etc.), "environment" on mobile
@@ -34,62 +27,11 @@ export const LiveCamera = forwardRef<LiveCameraRef, LiveCameraProps>(({
   const [cameraKey, setCameraKey] = useState(0);
   const [isFlipping, setIsFlipping] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const intervalRef = useRef<NodeJS.Timeout | null>(null);
-  const isCapturingRef = useRef(false);
-  const [completedFrames, setCompletedFrames] = useState(0);
-  const lastCaptureRequestIdRef = useRef(0);
-
   useImperativeHandle(ref, () => ({
+    capture: () => webcamRef.current?.getScreenshot() ?? null,
     getVideoElement: () => webcamRef.current?.video ?? null,
   }), []);
- 
-  const captureFrame = useCallback(async () => {
-    if (isCapturingRef.current) return;
-    if (webcamRef.current) {
-      const screenshot = webcamRef.current.getScreenshot();
-      if (screenshot) {
-        isCapturingRef.current = true;
-        try {
-          await onCapture(screenshot);
-        } finally {
-          isCapturingRef.current = false;
-          // Recheck the latest request if the target changed during this frame.
-          if (smartLoopEnabled) setCompletedFrames(count => count + 1);
-        }
-      }
-    }
-  }, [onCapture, smartLoopEnabled]);
- 
-  // Legacy interval mode
-  useEffect(() => {
-    if (!isAutoCapturing || smartLoopEnabled) {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-      return;
-    }
-    if (isAnalyzing || isCapturingRef.current) return;
-    captureFrame();
-    intervalRef.current = setInterval(() => {
-      if (!isAnalyzing && !isCapturingRef.current) captureFrame();
-    }, 3500);
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
-  }, [isAutoCapturing, isAnalyzing, captureFrame, smartLoopEnabled]);
 
-  // Smart loop
-  useEffect(() => {
-    if (
-      isAutoCapturing && smartLoopEnabled &&
-      captureRequestId > lastCaptureRequestIdRef.current &&
-      !isCapturingRef.current
-    ) {
-      lastCaptureRequestIdRef.current = captureRequestId;
-      captureFrame();
-    }
-  }, [isAutoCapturing, smartLoopEnabled, captureRequestId, captureFrame, completedFrames]);
-
-  useEffect(() => {
-    if (!isAutoCapturing) lastCaptureRequestIdRef.current = 0;
-  }, [isAutoCapturing]);
- 
   const flipCamera = useCallback(async () => {
     if (isFlipping) return;
     setIsFlipping(true);
@@ -124,8 +66,8 @@ export const LiveCamera = forwardRef<LiveCameraRef, LiveCameraProps>(({
   return (
     <>
     <div className="fixed inset-0 z-0">
-      {/* Mount webcam only after user gesture (cameraEnabled) for iOS Safari */}
-      {cameraEnabled ? (
+      {/* Mount the webcam only after a user gesture on iOS Safari */}
+      {isAutoCapturing ? (
         <Webcam
           key={`camera-${cameraKey}-${facingMode}`}
           ref={webcamRef}
@@ -197,7 +139,7 @@ export const LiveCamera = forwardRef<LiveCameraRef, LiveCameraProps>(({
     {/* Interactive controls live outside the z-0 container (position: fixed creates a stacking
         context), so they sit above the full-screen PushToTalkOverlay (z-20) and stay clickable. */}
     <AnimatePresence>
-      {cameraError && (
+      {isAutoCapturing && cameraError && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}

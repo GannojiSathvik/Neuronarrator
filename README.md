@@ -149,7 +149,7 @@ server/localApi.ts            # Local HTTP routes for the shared handlers
 src/
 ├── pages/
 │   ├── MemoryWorkspace.tsx    # Home page for people, notes and reminders
-│   └── Index.tsx              # Main app page — camera loop, mode routing, push-to-talk
+│   └── Index.tsx              # Live Vision page, mode routing and feedback
 ├── components/
 │   ├── LiveCamera.tsx         # Webcam capture with auto-device detection
 │   ├── DynamicIsland.tsx      # Status indicator (mode badge, scanning state)
@@ -161,6 +161,8 @@ src/
 │   ├── SettingsModal.tsx      # App settings
 │   └── AddPersonModal.tsx     # Face registration dialog
 ├── hooks/
+│   ├── useScanSession.ts      # Capture scheduling, cancellation and deadlines
+│   ├── useBrowserSpeech.ts    # Device speech and cancellation
 │   ├── useVoiceControl.ts     # Push-to-talk engine (Web Speech API, en-IN)
 │   ├── useVoiceCommand.ts     # Always-on "Neuro ..." listener
 │   ├── useNeuroVoice.ts       # TTS via backend

@@ -2,6 +2,26 @@
 
 Start with one example you can demonstrate. Explain your own decisions, credit the AI-assisted review and describe what you personally verified. The [design notes](LOCAL_DESIGN.md) cover the full request flow.
 
+## 17 December 2026 · Camera, playback and memory architecture
+
+**What challenge would you explain first?**
+
+> I stopped a scan and restarted it one second later. The old camera timer still fired half a second into the new scan. The app checked whether scanning was active, which was true again. It needed to check which scan owned the callback. We moved scheduling into one session and tested the exact restart sequence with a simulated clock.
+
+### What the reviews changed
+
+Matt Pocock's architecture review identified three places where understanding one behavior required reading several files. The pstack architect and arena reviews compared keeping the request counter with letting a session pull frames directly. Both candidate designs favored pulling. We chose the second design's single replaceable timer and the first design's callback identity check. The reviewers used the same model family. There was no independent cross-vendor judge.
+
+| Problem | Design decision | Evidence |
+| --- | --- | --- |
+| The page and camera independently decided when to scan. | [useScanSession](../src/hooks/useScanSession.ts) owns warm-up, frame retries, cancellation and deadlines. The camera supplies one screenshot on demand. | Two tests initially saw one extra capture each. The new tests exercise the real camera module with a simulated webcam, including a provider that never resolves. |
+| Commands could interrupt narration without cancelling the pending audio request. A browser speech exception left the reminder in reading mode. | Route command confirmations through the vision playback owner. [useBrowserSpeech](../src/hooks/useBrowserSpeech.ts) handles native speech events for commands, vision and reminders. | A forced exception originally escaped the page. Now the read button returns and the page reports the error. Old callbacks cannot finish a newer reminder. |
+| Rendering each person's count scanned every note again. | [Group notes](../src/lib/memory.ts) once when the library changes. Count by lookup and search the selected group. Restore uses the same grouping function. | A synthetic check with 500 people and 10,000 notes returned identical counts with 10,000 person-ID reads versus 5,000,000 previously. This measured property accesses, not elapsed time. |
+
+**System design follow-up.** For P people and N notes, computing all counts went from O(P × N) to O(P + N). Grouping uses O(N) extra references. Search still ranks the selected person's notes. The library still loads all notes into memory.
+
+**How to verify.** Run `npm test -- src/pages/Index.test.tsx src/components/LiveCamera.test.tsx src/pages/MemoryWorkspace.test.tsx src/lib/memoryBackup.test.ts`. The pstack TDD checks cover the failures above. Blast-radius checks included browser restart, stopping after two simulated frames, backup import, search, keyboard controls and saved language preferences. Real device and network timing can differ.
+
 ## 17 December 2026 · Local control, recovery and speech
 
 ### Demo in 90 seconds
@@ -56,10 +76,11 @@ The session tool history records skill reads. Git records the implementation and
 review_dir=$(mktemp -d)
 git archive a8dfdce | tar -x -C "$review_dir"
 ln -s "$PWD/node_modules" "$review_dir/node_modules"
-cp src/pages/Index.test.tsx "$review_dir/src/pages/"
-cp src/lib/memory.test.ts "$review_dir/src/lib/"
+git show fb97435:src/pages/Index.test.tsx > "$review_dir/src/pages/Index.test.tsx"
+git show fb97435:src/lib/memory.test.ts > "$review_dir/src/lib/memory.test.ts"
 (cd "$review_dir" && node_modules/.bin/vitest run src/pages/Index.test.tsx src/lib/memory.test.ts)
-npm test -- src/pages/Index.test.tsx src/lib/memory.test.ts
+git archive fb97435 | tar -x -C "$review_dir"
+(cd "$review_dir" && node_modules/.bin/vitest run src/pages/Index.test.tsx src/lib/memory.test.ts)
 npm test -- src/test/localApi.test.ts src/lib/memoryBackup.test.ts
 ```
 

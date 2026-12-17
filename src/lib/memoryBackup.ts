@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { db, RELATION_OPTIONS, type FaceRecord } from "./faceDatabase";
-import { validateMemory, type ConversationMemory } from "./memory";
+import { groupNotes, validateMemory, type ConversationMemory } from "./memory";
 
 type BackupPerson = Required<
   Pick<FaceRecord, "id" | "name" | "relation" | "isSample">
@@ -91,16 +91,6 @@ function parseBackup(text: string) {
     validateMemory(note);
   }
   return { people, memories, exportedAt: parsed.data.exportedAt.toISOString() };
-}
-
-function groupNotes(notes: ConversationMemory[]) {
-  const groups = new Map<number, ConversationMemory[]>();
-  for (const note of notes) {
-    const group = groups.get(note.personId) ?? [];
-    group.push(note);
-    groups.set(note.personId, group);
-  }
-  return groups;
 }
 
 // Version 1 IDs belong to one browser. Compare whole profiles so namesakes

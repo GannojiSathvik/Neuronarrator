@@ -45,22 +45,6 @@ const STANDARD_PATTERNS = [
   "what's in front", "what is in front",
 ];
 
-function speakFeedback(text: string) {
-  if (window.speechSynthesis) {
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.1;
-    utterance.pitch = 1.0;
-    utterance.volume = 1.0;
-    utterance.lang = "en-IN";
-    window.speechSynthesis.speak(utterance);
-  }
-  // Also vibrate on mode switch for tactile confirmation
-  if ("vibrate" in navigator) {
-    try { navigator.vibrate([100, 50, 100]); } catch { /* vibration unsupported */ }
-  }
-}
-
 function parseCommand(transcript: string): { mode: CommandMode; targetItem: string } | null {
   const lower = transcript.toLowerCase().trim();
 
@@ -96,7 +80,13 @@ function parseCommand(transcript: string): { mode: CommandMode; targetItem: stri
   return null;
 }
 
-export function useVoiceControl(): UseVoiceControlReturn {
+export function useVoiceControl(announce?: (text: string) => void): UseVoiceControlReturn {
+  const speakFeedback = useCallback((text: string) => {
+    announce?.(text);
+    if ("vibrate" in navigator) {
+      try { navigator.vibrate([100, 50, 100]); } catch { /* unsupported */ }
+    }
+  }, [announce]);
   const [isListening, setIsListening] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [commandMode, setCommandMode] = useState<CommandMode>("standard");
@@ -197,7 +187,7 @@ export function useVoiceControl(): UseVoiceControlReturn {
       console.error("[VoiceControl] Failed to start:", err);
       setIsListening(false);
     }
-  }, []);
+  }, [speakFeedback]);
 
   const stopListening = useCallback(() => {
     if (recognitionRef.current) {

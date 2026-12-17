@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef } from "react";
 import { functions } from "@/services/functions";
-import { applySpeechPreferences, readSpeechPreferences } from "@/lib/speechPreferences";
+import { useBrowserSpeech } from "./useBrowserSpeech";
+import { readSpeechPreferences } from "@/lib/speechPreferences";
 import { FunctionsHttpError } from "@supabase/supabase-js";
 
 interface SpeakOptions {
+  browserOnly?: boolean;
   priority?: number;
   rate?: number;
   pitch?: number;
@@ -61,10 +63,9 @@ export const unlockAudioForMobile = (): Promise<void> => {
   });
 };
 
-// Global generation counter — prevents stale responses from playing
-let speakGeneration = 0;
-
 export const useNeuroVoice = () => {
+  const { play, cancel } = useBrowserSpeech();
+  const generation = useRef(0);
   const currentSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const onEndCallbackRef = useRef<(() => void) | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -93,7 +94,7 @@ export const useNeuroVoice = () => {
   const stopCurrentAudio = useCallback(() => {
     clearTimers();
     // Invalidate any in-flight speak() so a pending TTS response can't start playing after stop()
-    speakGeneration += 1;
+    generation.current += 1;
     // Abort any pending TTS fetch
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
@@ -106,10 +107,10 @@ export const useNeuroVoice = () => {
       try { currentSourceRef.current.stop(); } catch { /* already stopped */ }
       currentSourceRef.current = null;
     }
-    window.speechSynthesis?.cancel();
+    cancel();
     isPlayingRef.current = false;
     isBusyRef.current = false;
-  }, [clearTimers]);
+  }, [clearTimers, cancel]);
 
   const speak = useCallback(async (text: string, priority: number = 5, options: SpeakOptions = {}) => {
     if (!text || !text.trim()) {
@@ -122,8 +123,8 @@ export const useNeuroVoice = () => {
     stopCurrentAudio();
 
     // Track this generation to detect stale responses
-    speakGeneration += 1;
-    const thisGen = speakGeneration;
+    generation.current += 1;
+    const thisGen = generation.current;
 
     onEndCallbackRef.current = options.onEnd || null;
     isBusyRef.current = true;
@@ -135,38 +136,20 @@ export const useNeuroVoice = () => {
 
     const preferences = readSpeechPreferences();
     const speakInBrowser = () => {
-      if (window.speechSynthesis) {
-        const utterance = new SpeechSynthesisUtterance(text);
-        applySpeechPreferences(utterance, options.rate, preferences);
-        utterance.pitch = options.pitch ?? 1.0;
-        utterance.volume = 1.0;
-
-        utterance.onend = () => {
-          console.log("[TTS] Browser TTS ended");
-          if (thisGen === speakGeneration) fireOnEnd();
-        };
-
-        utterance.onerror = (e) => {
-          console.error("[TTS] Browser TTS error:", e);
-          if (thisGen === speakGeneration) fireOnEnd();
-        };
-
-        isPlayingRef.current = true;
-        window.speechSynthesis.speak(utterance);
-
-        // Safety timer for browser TTS
-        safetyTimerRef.current = window.setTimeout(() => {
-          console.warn("[TTS] Browser TTS safety timer fired");
-          if (thisGen === speakGeneration) fireOnEnd();
-        }, 7000);
-      } else {
-        console.log("[TTS] No TTS available, firing onEnd immediately");
-        fireOnEnd();
-      }
+      isPlayingRef.current = true;
+      const finish = () => {
+        if (thisGen === generation.current) fireOnEnd();
+      };
+      safetyTimerRef.current = window.setTimeout(() => {
+        if (thisGen !== generation.current) return;
+        cancel();
+        finish();
+      }, 12000);
+      play(text, { rate: options.rate, pitch: options.pitch, onEnd: finish, onError: finish });
     };
 
     const customVoice = preferences.language !== "auto" || preferences.rate !== 1;
-    if (import.meta.env.MISSING_LOCAL_SPEECH || (customVoice && window.speechSynthesis)) {
+    if (options.browserOnly || import.meta.env.MISSING_LOCAL_SPEECH || (customVoice && window.speechSynthesis)) {
       return speakInBrowser();
     }
 
@@ -180,8 +163,8 @@ export const useNeuroVoice = () => {
       });
 
       // If a newer speak() was called while we were waiting, discard this result
-      if (thisGen !== speakGeneration) {
-        console.log("[TTS] Stale response (gen", thisGen, "vs", speakGeneration, "), discarding");
+      if (thisGen !== generation.current) {
+        console.log("[TTS] Stale response (gen", thisGen, "vs", generation.current, "), discarding");
         return;
       }
 
@@ -225,7 +208,7 @@ export const useNeuroVoice = () => {
       const audioBuffer = await ctx.decodeAudioData(bytes.buffer);
 
       // Check again if stale after decode
-      if (thisGen !== speakGeneration) {
+      if (thisGen !== generation.current) {
         console.log("[TTS] Stale after decode, discarding");
         return;
       }
@@ -236,7 +219,7 @@ export const useNeuroVoice = () => {
 
       source.onended = () => {
         console.log("[TTS] Audio playback ended (gen:", thisGen, ")");
-        if (thisGen === speakGeneration) {
+        if (thisGen === generation.current) {
           currentSourceRef.current = null;
           fireOnEnd();
         }
@@ -251,7 +234,7 @@ export const useNeuroVoice = () => {
       const durationMs = (audioBuffer.duration * 1000) + 2000;
       safetyTimerRef.current = window.setTimeout(() => {
         console.warn("[TTS] Safety timer fired (gen:", thisGen, ")");
-        if (thisGen === speakGeneration) {
+        if (thisGen === generation.current) {
           currentSourceRef.current = null;
           fireOnEnd();
         }
@@ -259,12 +242,12 @@ export const useNeuroVoice = () => {
 
     } catch (err) {
       // If a newer generation took over, just bail
-      if (thisGen !== speakGeneration) return;
+      if (thisGen !== generation.current) return;
 
       console.error("[TTS] Sarvam TTS failed, trying browser fallback:", err);
       speakInBrowser();
     }
-  }, [fireOnEnd, stopCurrentAudio]);
+  }, [fireOnEnd, stopCurrentAudio, cancel, play]);
 
   const stop = useCallback(() => {
     stopCurrentAudio();

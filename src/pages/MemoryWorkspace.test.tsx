@@ -56,3 +56,15 @@ it("moves keyboard focus from the reminder to its source note", () => {
   fireEvent.click(screen.getByLabelText("Go to saved note: Garden"));
   expect(note).toHaveFocus();
 });
+
+it("recovers if the browser rejects a readout synchronously", () => {
+  vi.stubGlobal("speechSynthesis", {
+    speak: () => { throw new Error("Audio unavailable"); },
+    cancel: vi.fn(),
+  });
+  vi.stubGlobal("SpeechSynthesisUtterance", class {});
+  mount();
+  fireEvent.click(screen.getByLabelText("Read reminder aloud"));
+  expect(screen.getByText(/Read-aloud could not finish/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Read reminder aloud")).toBeInTheDocument();
+});
